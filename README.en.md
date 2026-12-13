@@ -2,6 +2,8 @@
 
 [Русская документация](README.md)
 
+[Download](https://github.com/SantrXx/Naro-Island/releases)
+
 The Naro source code is available under the [MIT License](LICENSE.txt). The bundled libraries and tools have their own [licenses and attribution notices](THIRD_PARTY_NOTICES.md).
 
 Naro is a portable desktop assistant. Hover over the cat at the center of the top edge, click the notch, double-click Naro in the tray, or press Ctrl+Alt+Space to open the panel. Click the cat to collapse the panel. Pin it to keep it open when the pointer leaves.
