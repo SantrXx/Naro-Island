@@ -1,3 +1,5 @@
+<img width="566" height="618" alt="naro intr" src="https://github.com/user-attachments/assets/485aa69f-5201-4b58-b554-f928771d6ab7" />
+
 # Naro 1.0 для Windows 10
 
 [English documentation](README.en.md)
