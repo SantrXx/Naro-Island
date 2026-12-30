@@ -1,15 +1,28 @@
 <h1 align="center">Naro Island · 1.2</h1>
 <p align="center">
   <strong>A cat-shaped notch for Windows 10 and 11</strong><br>
-  Hover over the ears at the top of your screen to open the panel.<br>
-  Record a walkthrough, grab text from an image or carry files between windows.
+  Hover over the ears to open the panel. Move the pointer away to get your screen back.
 </p>
+
+[Русский](README.md) · **English** &nbsp; | &nbsp; Free · Portable · 3 MB ZIP · [GPL-3.0-only](LICENSE.txt)
 
 <p align="center">
   <a href="https://github.com/SantrXx/Naro-Island/releases/download/1.2/Naro-win10-x64.zip"><strong>Download Naro 1.2 for Windows x64 ↓</strong></a>
   · <a href="https://github.com/SantrXx/Naro-Island/releases/tag/1.2">Release notes</a>
   · <a href="https://github.com/SantrXx/Naro-Island/issues">Report a bug</a>
 </p>
+
+## What you can do with Naro
+
+- **Take screenshots, edit images and record your screen.** Capture a region, add arrows and captions in the ShareX editor, or record a walkthrough with PC audio and your microphone.
+- **Record voice notes or dictate straight into a text field.** With TinyASR, words appear in the notch as you speak, even offline.
+- **Translate selected text with one shortcut.** Highlight a phrase and press your chosen shortcut. The translation stays on screen until you close it.
+- **Read text and QR codes on screen.** Press **Ctrl+Alt+T** to copy text from an image with OCR or **Ctrl+Alt+Q** to scan a QR code without your phone.
+- **Check the weather, control music and manage Windows.** Switch audio devices, adjust volume and brightness, connect to a VPN or shut down your PC from the panel.
+
+The editor, offline speech models and FFmpeg for screen recording with sound are optional downloads. To translate a selection, choose a provider and assign a shortcut.
+
+**Less than 1% of 16 GB of RAM in our test.** Across 12 samples taken over one minute on Windows 10, the Naro 1.2 background process averaged 66 MB of private working set and 154 MB including shared pages. Usage varies with the task and active extensions.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/SantrXx/Naro-Island/1.2/docs/images/en-overview.png" width="47%" alt="Overview with media controls, a reminder, system usage and the file shelf">
@@ -18,7 +31,25 @@
   <br><sub>Overview and Capture · Naro 1.2 with sample data</sub>
 </p>
 
-[Русский](README.md) · **English** &nbsp; | &nbsp; Free · Portable · [GPL-3.0-only](LICENSE.txt)
+## Make Naro your own
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/SantrXx/Naro-Island/main/docs/images/notch-ears.png" width="32%" alt="Collapsed notch with cat ears">
+  <img src="https://raw.githubusercontent.com/SantrXx/Naro-Island/main/docs/images/notch-clock.png" width="32%" alt="Smooth notch showing the time">
+  <img src="https://raw.githubusercontent.com/SantrXx/Naro-Island/main/docs/images/notch-weather.png" width="32%" alt="Cat ears with the outdoor temperature">
+  <br><sub>Cat ears · Smooth notch with a clock · Weather in the notch</sub>
+</p>
+
+**You can hide the notch completely when idle.** Turn on **Settings → General → Hide the idle notch**. To bring back the panel, move the pointer to the center of the top edge, press **Ctrl+Alt+Space** or double-click the tray icon.
+
+In **Settings → Appearance**, you can even choose how the cat reacts to your pointer.
+
+| Customize | Options |
+| --- | --- |
+| Colors and backgrounds | Pick an accent, enter RGB or HEX, or match the current album artwork. Use your own photo behind the clock and weather. Let the player background pulse with the audio. |
+| Size | Set the panel scale from 65% to 145%, the base width from 440 to 800 and the notch size from 65% to 175%. |
+| Animation | Set transitions to last 120–1,200 ms or turn them off. Toggle idle movements and the cat’s gaze separately. |
+| Widgets | Choose cat ears or a smooth outline. Show the time, weather, music, a timer, CPU usage or battery level in the notch. |
 
 ## Get started
 
