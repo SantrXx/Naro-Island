@@ -6,7 +6,7 @@ using NAudio.CoreAudioApi;
 namespace Naro {
     internal sealed partial class NaroWindow {
         void Offer(string name,string hint,Action run){
-            var title=Ui.Text(name,14,"Accent",true);
+            var title=Ui.Text(name,14,"AccentInk",true);
             title.TextWrapping=TextWrapping.NoWrap;title.TextTrimming=TextTrimming.CharacterEllipsis;
             var detail=Ui.Text(hint,11,"Muted");detail.TextTrimming=TextTrimming.CharacterEllipsis;detail.TextWrapping=TextWrapping.NoWrap;
             var item=new ListBoxItem{Content=Ui.Stack(title,detail),Tag=run,ToolTip=name};
@@ -16,7 +16,21 @@ namespace Naro {
             ResultHeight(matches.Items.Count);
         }
         bool SpecialQuery(string text){
+            if(DesktopQuery(text))return true;
+            if(text.Equals("/preview",StringComparison.OrdinalIgnoreCase) || text.Equals("/просмотр",StringComparison.OrdinalIgnoreCase)){
+                Offer(L.T("preview.title"),L.T("files.space"),()=>{
+                    finderOrigin=IntPtr.Zero;CloseFinder(false);ChoosePreview();
+                });
+                return true;
+            }
             if(text.StartsWith("/")){
+                if(text.Equals("/qr",StringComparison.OrdinalIgnoreCase) || text.StartsWith("/qr ",StringComparison.OrdinalIgnoreCase)){
+                    string payload=text.Substring(3).Trim();
+                    Offer(L.T("qr.make"),payload.Length==0?L.T("qr.input"):payload,()=>{
+                        finderOrigin=IntPtr.Zero;CloseFinder(false);QrWindow(payload);
+                    });
+                    return true;
+                }
                 string command=QuickQuery.Command(text);
                 if(command==null){
                     foreach(var example in new[]{L.T("timer.25.min"),L.T("downloads.2"),L.T("mic.off"),L.T("mic.on"),L.T("sound.off"),L.T("sound.on")}){
@@ -30,6 +44,14 @@ namespace Naro {
                 string label=timer?L.T("timer.value",ClockText(TimeSpan.FromSeconds(int.Parse(command.Substring(6))),false)):
                     command=="downloads"?L.T("open.downloads"):(command.EndsWith("-off")?L.T("turn.off"):L.T("turn.on"))+(command.StartsWith("mic")?L.T("microphone.2"):L.T("sound.2"));
                 Offer(label,timer && (data.TimerDueUtc>0 || data.TimerRemainingTicks>0)?L.T("enter.to.replace.the.current.timer"):L.T("enter.to.run"),()=>RunCommand(command,label));
+                return true;
+            }
+            var conversions=Measurements.ConvertText(text);
+            if(conversions.Length>0){
+                foreach(var converted in conversions)
+                    Offer(converted,L.T("enter.to.copy.result"),async()=>{
+                        if(await WriteClipboard(()=>clipboard.WriteText(converted)))CloseFinder(true);
+                    });
                 return true;
             }
             string value=QuickQuery.Calculate(text);

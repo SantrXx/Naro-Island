@@ -11,12 +11,46 @@ namespace Naro
 {
     public sealed class Settings
     {
+        internal const string GroqApi = "https://api.groq.com/openai/v1";
+        internal const string GroqModel = "whisper-large-v3-turbo";
+        public bool LocalSpeech {get;set;}
+        public string LocalModel {get;set;}
+        public bool ShowRecordingPanel {get;set;}
+        public bool SkipConfirmations {get;set;}
+        public bool AskTranscriptOptions {get;set;}
+        public int TranscriptFormat {get;set;}
+        public int TranslationDirection {get;set;}
+        public string OllamaModel {get;set;}
+        public bool UseOllama {get;set;}
+        public bool LocalTranslation {get;set;}
+        public bool AllowMyMemory {get;set;}
+        public bool ShowSpectrum {get;set;}
+        public string RecorderFolder {get;set;}
+        public string VideoFolder {get;set;}
+        public string ShotFolder {get;set;}
+        public string DictationFolder {get;set;}
+        public bool RecordAudio {get;set;}
+        public int SoundSource {get;set;}
+        public string SoundOutput {get;set;}
+        public string SoundInput {get;set;}
+        public int LanMode {get;set;}
+        public string ProtectedLanPin {get;set;}
+        [ScriptIgnore] public string LanPin {
+            get {
+                if(string.IsNullOrEmpty(ProtectedLanPin))return "";
+                return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(ProtectedLanPin),null,DataProtectionScope.CurrentUser));
+            }
+            set {ProtectedLanPin=string.IsNullOrEmpty(value)?null:Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value),null,DataProtectionScope.CurrentUser));}
+        }
+        public string ClockImage { get; set; }
+        public bool FollowArtwork { get; set; }
         public string Accent { get; set; }
         public int Width { get; set; }
         public string PanelScreen { get; set; }
         public string CaptureScreen { get; set; }
         public bool Hover { get; set; }
         public bool Animate { get; set; }
+        public bool SoftwarePanel {get;set;}
         public bool StartWithWindows { get; set; }
         public string InterfaceLanguage { get; set; }
         public string VpnClient { get; set; }
@@ -27,6 +61,8 @@ namespace Naro
         public int MotionMs { get; set; }
         public int HoverDelay { get; set; }
         public int CloseDelay { get; set; }
+        public bool NoticeCat { get; set; }
+        public bool NotifyVpn { get; set; }
         public int NoticeSeconds { get; set; }
         public int ShotDelay { get; set; }
         public int TimerMinutes { get; set; }
@@ -49,6 +85,7 @@ namespace Naro
         public bool Clipboard { get; set; }
         public int HistoryLimit { get; set; }
         public bool NotifyDownloads { get; set; }
+        public bool DisableUpdates {get;set;}
         public bool NotifyLayout { get; set; }
         public int[] Tones { get; set; }
         public bool GeoVpn { get; set; }
@@ -77,6 +114,9 @@ namespace Naro
         public Dictionary<string,PingZone> PingZones {get;set;}
         public int MeterVersion {get;set;}
         public bool CsTelemetry {get;set;}
+        public HudLayout Layout {get;set;}
+        public Dictionary<string,HudLayout> AppLayouts {get;set;}
+        public Dictionary<string,string> HudSensors {get;set;}
         public bool HudEnabled {get;set;}
         public bool HudRow {get;set;}
         public bool HudGame {get;set;}
@@ -99,7 +139,7 @@ namespace Naro
             NoticeSeconds = TimerMinutes = 5;
             EditorSize = 14;
             ReminderMinutes = 15;
-            CatSound = NotifyDownloads = Hover = Animate = Clipboard = NotifyLayout = GeoVpn = NotifyDevice = NotifyPower = NotificationSound = Telemetry = true;
+            CatSound = NotifyDownloads = NotifyVpn = Hover = Animate = Clipboard = GeoVpn = NotifyDevice = NotifyPower = NotificationSound = Telemetry = true;
             HistoryLimit = 50;
             City = "Москва";
             PingHost = "1.1.1.1";
@@ -109,8 +149,10 @@ namespace Naro
             VideoWidth = 1920;
             OcrLanguage = "";
             VoiceLanguage = "ru";
-            VoiceModel = "gpt-4o-mini-transcribe";
-            ApiBase = "https://api.openai.com/v1";
+            LocalModel = "base";
+            AskTranscriptOptions=true;
+            VoiceModel = GroqModel;
+            ApiBase = GroqApi;
             Hotkeys = DefaultHotkeys();
         }
 
@@ -118,10 +160,35 @@ namespace Naro
         {
             return new Dictionary<string, string>
             {
-                { "panel", "Ctrl+Alt+Space" }, { "shot", "Ctrl+Alt+S" }, { "video", "Ctrl+Alt+R" },
+                { "panel", "Ctrl+Alt+Space" },
+                { "shot", "Ctrl+Alt+S" }, { "shotFull", "Ctrl+Alt+Shift+S" },
+                { "video", "Ctrl+Alt+R" }, { "videoArea", "Ctrl+Alt+Shift+R" },
                 { "voice", "Ctrl+Alt+D" }, { "ocr", "Ctrl+Alt+T" }, { "qr", "Ctrl+Alt+Q" },
-                { "clipboard", "Ctrl+Alt+V" }, { "shelf", "Ctrl+Alt+F" }, { "search", "Alt+Space" }, { "gameping", "Ctrl+Alt+P" }
+                { "clipboard", "Ctrl+Alt+V" }, { "shelf", "Ctrl+Alt+F" }, { "search", "Alt+Space" }, { "gameping", "Ctrl+Alt+P" },
+                {"color",""},{"ruler",""},{"top",""},{"translate",""},{"previewFile","Ctrl+Alt+Shift+P"}
             };
+        }
+
+        internal void UpgradeCaptureFolders()
+        {
+            // A missing value belongs to a pre-1.2 profile. An explicit empty field means inherit.
+            if(ShotFolder!=null || string.IsNullOrWhiteSpace(Output))return;
+            string desktop=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if(string.Equals(Output.TrimEnd('\\','/'),desktop.TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase))
+                ShotFolder=Store.MediaFolder(new Settings());
+        }
+
+        internal void CompleteHotkeys()
+        {
+            if (Hotkeys == null) Hotkeys = DefaultHotkeys();
+            var used = new HashSet<ulong>();
+            uint mods, code;
+            foreach (string value in Hotkeys.Values)
+                if (Platform.ParseHotkey(value, out mods, out code) && code != 0)
+                    used.Add(((ulong)mods << 32) | code);
+            foreach (var item in DefaultHotkeys())
+                if (!Hotkeys.ContainsKey(item.Key) && Platform.ParseHotkey(item.Value, out mods, out code))
+                    Hotkeys[item.Key] = used.Add(((ulong)mods << 32) | code) ? item.Value : "";
         }
 
         public string ReadKey()
@@ -161,9 +228,31 @@ namespace Naro
                 }
             }
         }
-        public string Text { get; set; }
+        public bool Pinned { get; set; }
+        private string text;
+        public string Text
+        {
+            get { return text; }
+            set
+            {
+                if (text == value) return;
+                text = value;
+                var changed = PropertyChanged;
+                if (changed != null && string.IsNullOrWhiteSpace(Title))
+                    changed(this, new PropertyChangedEventArgs("DisplayTitle"));
+            }
+        }
         [ScriptIgnore]
-        public string DisplayTitle { get { return string.IsNullOrWhiteSpace(Title) ? L.T("untitled") : Title; } }
+        public string DisplayTitle
+        {
+            get
+            {
+                string label = Title;
+                if (string.IsNullOrWhiteSpace(label) && !string.IsNullOrEmpty(Text))
+                    label = Text.Substring(0, Math.Min(90, Text.Length)).Trim().Split('\r','\n')[0];
+                return (Pinned ? "★  " : "") + (string.IsNullOrWhiteSpace(label) ? L.T("untitled") : label);
+            }
+        }
         public event PropertyChangedEventHandler PropertyChanged;
         public override string ToString() { return DisplayTitle; }
     }
@@ -300,6 +389,9 @@ namespace Naro
                             object language;
                             if (properties != null && properties.TryGetValue("InterfaceLanguage", out language) && !(language is string))
                                 properties["InterfaceLanguage"] = "ru";
+                            // Never pair a legacy key with a new default host.
+                            if (properties != null && !properties.ContainsKey("ApiBase"))
+                                properties.Remove("ProtectedKey");
                             result = properties == null ? default(T) : json.ConvertToType<T>(properties);
                         }
                         else result = json.Deserialize<T>(contents);
@@ -336,11 +428,16 @@ namespace Naro
             damaged.Remove(name);
         }
 
-        public string MediaPath(Settings settings, string prefix, string extension)
+        internal static string MediaFolder(Settings settings,string specific=null)
         {
-            string folder = string.IsNullOrWhiteSpace(settings.Output)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Naro")
-                : settings.Output;
+            if(!string.IsNullOrWhiteSpace(specific))return specific;
+            return string.IsNullOrWhiteSpace(settings.Output)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"Naro") : settings.Output;
+        }
+
+        public string MediaPath(Settings settings, string prefix, string extension,string specific=null)
+        {
+            string folder = MediaFolder(settings,specific);
             if (!Path.IsPathRooted(folder)) throw new IOException(L.T("enter.the.full.path.to.the"));
             Directory.CreateDirectory(folder);
             return Path.Combine(folder, prefix + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + extension);

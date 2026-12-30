@@ -15,15 +15,15 @@ namespace Naro
 {
     internal sealed partial class NaroWindow
     {
-        private string OutputFolder()
+        private string OutputFolder(){return Store.MediaFolder(settings);}
+        private string EditorFolder()
         {
-            return string.IsNullOrWhiteSpace(settings.Output)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Naro") : settings.Output;
+            return Directory.CreateDirectory(store.FileAt("Editor")).FullName;
         }
 
         private void OpenOutput()
         {
-            Safe(L.T("recordings.folder"), () => OpenPath(Directory.CreateDirectory(OutputFolder()).FullName));
+            Safe(L.T("recordings.folder"), () => OpenPath(Directory.CreateDirectory(File.Exists(capturePath)?Path.GetDirectoryName(capturePath):OutputFolder()).FullName));
         }
 
         private void OpenPath(string value)
@@ -34,22 +34,22 @@ namespace Naro
             });
         }
 
-        private bool Confirm(string message)
+        private bool Confirm(string message, string accept=null, Window owner=null)
         {
             dialogDepth++;
             try
             {
-                var dialog = new Window
+                var dialog = new ToolDialog
                 {
-                    Owner = this, Title = L.T("dialog.confirm"), ShowInTaskbar = false,
+                    Owner = owner??this, Title = L.T("dialog.confirm"), ShowInTaskbar = false,
                     WindowStartupLocation = WindowStartupLocation.CenterOwner,
                     SizeToContent = SizeToContent.Height, Width = 380,
-                    ResizeMode = ResizeMode.NoResize, Background = Ui.Brush("Background")
+                    ResizeMode = ResizeMode.NoResize
                 };
-                var yes = Ui.Button(L.T("confirm.yes"), () => dialog.DialogResult = true);
+                var yes = Ui.Button(accept??L.T("confirm.yes"), () => dialog.DialogResult = true);
                 var no = Ui.Button(L.T("confirm.no"), () => dialog.DialogResult = false, true);
                 no.IsCancel = true;
-                var text = Ui.Text(message);
+                var text = Ui.Text(message);text.TextWrapping=System.Windows.TextWrapping.Wrap;
                 dialog.Content = new System.Windows.Controls.Border
                 {
                     Padding = new Thickness(18), Child = Ui.Stack(text, Ui.Row(no, yes))
@@ -113,13 +113,23 @@ namespace Naro
         }
 
         private Rectangle? testCaptureBounds;
+        private Rectangle lastArea;
         private async Task RunCapture(string action, bool entire)
         {
-            if (quitting || capturing || dialogDepth > 0) return;
+            if (quitting || dialogDepth > 0) return;
             if(finding)CloseFinder(false);
             if (action == "video" && video != null)
             {
                 video.Stop(); SetStatus(L.T("saving.video")); return;
+            }
+            if (capturing) return;
+            if (action=="video" && (settings.Format=="MP4" || settings.Format=="MKV"))
+            {
+                try { if(!await EnsureEncoder())return; }
+                catch(Exception ex){Tell(L.T("ext.failed"),ex.Message,true);return;}
+            }
+            if(action=="video" && settings.RecordAudio){
+                if((!settings.SkipConfirmations || settings.Format=="AVI") && !Confirm(settings.Format=="AVI"?L.T("rec.avi"):L.T("rec.source")+" · "+SourceDescription()))return;
             }
             capturing = true;
             Rectangle screen = string.IsNullOrEmpty(settings.CaptureScreen)
@@ -127,6 +137,8 @@ namespace Naro
                 : Platform.GetScreen(settings.CaptureScreen).Bounds;
             if(testMode && testCaptureBounds.HasValue)screen=testCaptureBounds.Value;
             Collapse(false);
+            // Give WPF a frame to retire the expanded surface before hiding the HWND.
+            if(!expanded && IsVisible)await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
             Hide();
             if(hud!=null)hud.Hide();
             suppressHover = DateTime.Now.AddSeconds(1.3);
@@ -146,13 +158,13 @@ namespace Naro
                     {
                         string title = action == "ocr" ? L.T("recognize.text") : action == "qr" ? L.T("qr.code") :
                             action == "video" ? L.T("screen.recording") : L.T("screenshot");
-                        var picker = new AreaPicker(snapshot, screen, title);
+                        var picker = new AreaPicker(snapshot, screen, title, settings.Animate, lastArea);
                         if (picker.ShowDialog() != true) return;
-                        area = picker.DesktopArea;
+                        lastArea = area = picker.DesktopArea;
                         if (action == "video")
                         {
                             await Task.Delay(130);
-                            StartVideo(area);
+                            if (!quitting) StartVideo(area);
                             return;
                         }
                     }
@@ -166,7 +178,7 @@ namespace Naro
                             string path = null;
                             if (settings.SaveShots || !copied)
                             {
-                                path = store.MediaPath(settings, L.T("snapshot"), ".png");
+                                path = store.MediaPath(settings, L.T("snapshot"), ".png",settings.ShotFolder);
                                 await Task.Run(() => bitmap.Save(path, ImageFormat.Png));
                             }
                             Result(path ?? L.T("screenshot.on.clipboard"), path, image, !entire);
@@ -212,12 +224,26 @@ namespace Naro
             try
             {
                 string ext=settings.Format=="MP4" ? ".mp4" : settings.Format=="MKV" ? ".mkv" : ".avi";
-                string path = store.MediaPath(settings, L.T("screen"), ext);
-                var active = new ScreenRecorder(area, path, settings.Fps, settings.VideoWidth, settings.RecordCursor, settings.Quality);
+                string path = store.MediaPath(settings, L.T("screen"), ext,settings.VideoFolder);
+                var active = new ScreenRecorder(area, path, settings.Fps, settings.VideoWidth, settings.RecordCursor, settings.Quality,settings.RecordAudio && ext!=".avi"?settings:null);
                 video = active;
+                if(settings.ShowRecordingPanel && settings.RecordAudio && ext!=".avi")ShowRecorderIndicator(active);
                 UpdateMode();
                 try { path = await active.Completion; }
-                finally { video = null; active.Dispose(); if(!quitting && hud!=null && !hud.IsVisible)hud.Show(); UpdateMode(); UpdateOverlayVisibility(); }
+                finally {
+                    video = null;
+                    active.Dispose();
+                    if(stoppingFromTray){
+                        stoppingFromTray=false;
+                        waitForExit=true;
+                        hoverAt=DateTime.MinValue;
+                        suppressHover=DateTime.Now.AddSeconds(1);
+                        if(!expanded)AnimateShell(RevealProperty,0,false);
+                    }
+                    if(!quitting && hud!=null && !hud.IsVisible)hud.Show();
+                    UpdateMode();
+                    UpdateOverlayVisibility();
+                }
                 if (quitting) return;
                 Result(path, path);
                 Tell("video", L.T("capture.video.saved", Path.GetFileName(path)), true,path);
@@ -232,7 +258,10 @@ namespace Naro
             try
             {
                 Settings voiceSettings = settings;
-                string path = store.MediaPath(settings, L.T("dictation"), ".wav");
+                string path = store.MediaPath(settings, L.T("dictation"), ".wav",settings.DictationFolder);
+                if(voiceSettings.LocalSpeech && voiceSettings.LocalModel=="TinyASR"){
+                    await RecordLive(path,voiceSettings);return;
+                }
                 var active = new VoiceRecorder(path);
                 voice = active;
                 UpdateMode();
@@ -240,7 +269,7 @@ namespace Naro
                 finally { voice = null; active.Dispose(); }
                 if (quitting) return;
                 Result(path, path);
-                if (string.IsNullOrWhiteSpace(voiceSettings.ReadKey()))
+                if (!voiceSettings.LocalSpeech && !NetworkServices.CanTranscribe(voiceSettings))
                 {
                     Tell("dictation", L.T("wav.saved.add.an.api.key"), true,path);
                     return;
@@ -258,14 +287,34 @@ namespace Naro
 
         private async Task Transcribe(string path, Settings voiceSettings)
         {
-            string text = await network.Transcribe(path, voiceSettings);
+            string text;
+            var target=Platform.ActiveWindow();
+            if(voiceSettings.LocalSpeech){
+                var engine=new EnginePackage(voiceSettings.LocalModel);
+                var transcript=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                QueueFileJob(L.T("dictation"),(token,progress)=>SpeechEngine.Recognize(engine,path,voiceSettings.VoiceLanguage,-1,"txt",token,progress,false),transcript);
+                try{text=await transcript.Task;}
+                catch(OperationCanceledException){return;}
+            }else text=await network.Transcribe(path, voiceSettings);
+            await FinishTranscript(path,target,text);
+        }
+
+        private async Task FinishTranscript(string path,IntPtr target,string text)
+        {
             if(quitting)return;
             Result(string.IsNullOrWhiteSpace(text) ? path : text, path);
             if (string.IsNullOrWhiteSpace(text))
                 Tell("dictation", L.T("no.speech.recognized.wav.saved"), true,path);
             else
             {
-                bool copied = await WriteClipboard(() => Clipboard.SetText(text));
+                uint sequence = 0;
+                bool copied = await WriteClipboard(() =>
+                {
+                    Clipboard.SetText(text);
+                    sequence = Platform.GetClipboardSequenceNumber();
+                });
+                if (copied) await PasteDictation(target, sequence);
+                if (quitting) return;
                 Tell("dictation", copied ? L.T("text.copied.to.the.clipboard") : L.T("the.transcript.is.available.on.the"), true,path);
             }
         }
@@ -289,14 +338,9 @@ namespace Naro
 
         private System.Windows.Media.Imaging.BitmapSource captureImage;
         private bool captureIsArea;
-        private System.Windows.Controls.Button pinResult;
         private void Result(string result, string path, System.Windows.Media.Imaging.BitmapSource image = null, bool areaShot = false)
         {
-            captureImage = image;
-            captureIsArea = areaShot;
-            captureResult = result;
-            capturePath = path;
-            if (resultBox != null) resultBox.Text = result;
+            RememberResult(result, path, image, areaShot);
             UpdateMode();
         }
 
@@ -310,19 +354,12 @@ namespace Naro
             mode.FontFamily=(FontFamily)Application.Current.FindResource(active==null?"UiFont":"DigitFont");
             logoRow.Children[0].Visibility=mode.Text.Length>10?Visibility.Collapsed:Visibility.Visible;
             mode.TextWrapping=TextWrapping.NoWrap;
+            UpdateVpnVisibility();
             modeDot.Fill = Ui.Brush(active == null ? (voiceProcessing ? "Accent" : "Mint") : "Red");
-            if (pinResult != null) pinResult.Visibility = captureIsArea ? Visibility.Visible : Visibility.Collapsed;
-            if (openResult != null)
-            {
-                openResult.IsEnabled = !string.IsNullOrEmpty(capturePath);
-                copyResult.IsEnabled = !string.IsNullOrWhiteSpace(captureResult);
-                copyResult.Content = captureImage != null ? L.T("copy.screenshot") : capturePath != null && captureResult == capturePath ? L.T("copy.path") : L.T("copy.text");
-            }
-            var tip=active == null ? L.T("naro.desktop.assistant") : L.T("tray.recording",mode.Text);
+            PaintRecording();
+            var tip=active == null ? L.T("naro.desktop.assistant") + "  ·  " + Program.Version : L.T("tray.recording",mode.Text);
             if(!quitting && tray.Text!=tip)tray.Text=tip;
 
-            if (videoArea != null) videoArea.IsEnabled = video == null && !capturing;
-            if (videoButton != null) videoButton.Content = video == null ? L.T("record.full.screen") : L.T("stop.recording");
             if (voiceButton != null)
             {
                 voiceButton.Content = voiceProcessing ? L.T("processing") : voice == null ? L.T("dictation") : L.T("stop");
@@ -391,7 +428,7 @@ namespace Naro
                     if(UseHapp()){
                         bool up=await Task.Run(()=>Platform.HappTunnel());
                         if(observed!=settings || vpnToggling || quitting)return;
-                        SetVpnState(up,up?"happ":"",up?L.T("happ.connected"):L.T("happ.disconnected"));
+                        SetVpnState(up,up?"happ":"",up?L.T("happ.connected"):L.T("happ.disconnected"),"Happ");
                     } else {
                     var found=await Platform.VpnProfiles();
                     if(observed!=settings || vpnToggling || quitting)return;
@@ -400,7 +437,7 @@ namespace Naro
                     string fingerprint = string.Join(", ", active);
                     var selected = PreferredVpn();
                     SetVpnState(active.Length>0,fingerprint,active.Length > 0 ? L.T("vpn.connected.profile", fingerprint) : selected != null
-                        ? L.T("vpn.disconnected.profile", selected.Name) : profiles.Length > 0 ? L.T("select.a.profile.in.settings") : L.T("no.windows.vpn.profiles"));
+                        ? L.T("vpn.disconnected.profile", selected.Name) : profiles.Length > 0 ? L.T("select.a.profile.in.settings") : L.T("no.windows.vpn.profiles"), L.T("vpn.windows.client"));
                     }
                 }
                 catch { SetVpnState(false,null,L.T("vpn.status.unavailable")); }
@@ -426,18 +463,19 @@ namespace Naro
             try{
                 var initial=await read();
                 if(quitting || observed!=settings)return;
+                ObserveVpn("Happ",initial);
                 await toggle();
                 for(int i=0;i<10;i++){
                     await Task.Delay(delay);
                     if(quitting || observed!=settings)return;
                     bool up=await read();
                     if(up!=initial || i==9){
-                        SetVpnState(up,up?"happ":"",up?L.T("happ.connected"):L.T("happ.disconnected"));
+                        SetVpnState(up,up?"happ":"",up?L.T("happ.connected"):L.T("happ.disconnected"),"Happ");
                         if(up==initial)SetStatus(L.T("happ.has.yet.to.confirm.the"));
                         break;
                     }
                 }
-            }catch(Exception e){if(!quitting)Tell("Happ",e.Message,true);}
+            }catch(Exception e){if(!quitting)Tell("Happ",e.Message,false);}
             finally{VpnBusy(false);lastSystemCheck=DateTime.MinValue;}
         }
 
@@ -446,7 +484,7 @@ namespace Naro
             if (vpnToggling) return;
             ignoreDevicesUntil=DateTime.UtcNow.AddSeconds(10);
             if(UseHapp()){
-                if(!Platform.HappInstalled()){Tell("Happ",L.T("the.happ.protocol.is.not.registered"),true);return;}
+                if(!Platform.HappInstalled()){Tell("Happ",L.T("the.happ.protocol.is.not.registered"),false);return;}
                 await ChangeHapp(()=>Task.Run(()=>Platform.HappTunnel()),Platform.BackgroundHapp,450);
                 return;
             }
@@ -459,11 +497,12 @@ namespace Naro
                 if(observed!=settings || quitting)return;
                 var profile = PreferredVpn();
                 if (profile == null) throw new InvalidOperationException(L.T("create.a.windows.vpn.profile.and"));
+                ObserveVpn(L.T("vpn.windows.client"), profiles.Any(item => item.Connected));
                 SetStatus(profile.Connected ? L.T("disconnecting.vpn") : L.T("connecting.vpn"));
                 await Platform.ToggleVpn(profile);
 
             }
-            catch (Exception e) { Tell("VPN", e.Message, true); }
+            catch (Exception e) { Tell("VPN", e.Message, false); }
             finally { VpnBusy(false); }
             await RefreshSystem();
         }
@@ -483,16 +522,16 @@ namespace Naro
         }
 
         private bool samplingHardware;
-        private async void SampleHardware(bool stale)
+        private async void SampleHardware(bool stale,int mask,bool updateHud)
         {
             if(samplingHardware || quitting)return;
             samplingHardware=true;
             try{
-                var reading=await Task.Run(()=>hardware.Read());
+                var reading=await Task.Run(()=>hardware.Read(mask));
                 if(quitting)return;
                 if(stale)reading[0]=reading[1]=-1;
                 metrics=reading;
-                if(hud!=null && hud.IsVisible)hud.PaintMetrics(reading);
+                if(updateHud && hud!=null && hud.IsVisible)hud.PaintMetrics(reading);
                 if(expanded)PaintCounters();
             }catch(Exception){lastHardware=DateTime.MinValue;}
             finally{samplingHardware=false;}
@@ -522,7 +561,8 @@ namespace Naro
                 SaveWorkspace();
                 if (reminderList != null) reminderList.ItemsSource = data.Reminders.OrderBy(item => item.DueUtc).ToArray();
             }
-            if(hud!=null){
+            bool updateHud=hud!=null && hud.IsVisible && hud.Due;
+            if(hud!=null && hud.IsVisible){
                 hud.Update(metrics);
                 if(!meterNotified && hud.HasAccessError){
                     meterNotified=true;
@@ -530,16 +570,27 @@ namespace Naro
                     Tell("FPS",L.T("fps.access.hint"),true);
                 }
             }
-            if ((hud!=null && (settings.HudMask&28)!=0) || (((expanded && monitors.Count != 0) || (!settings.HideRest && settings.CrownWidget=="Загрузка")) && settings.Telemetry))
+            int mask=updateHud?hud.Mask&28:0;
+            if(((expanded && monitors.Count!=0) || (!settings.HideRest && settings.CrownWidget=="Загрузка")) && settings.Telemetry)mask=28;
+            if(mask!=0)
             {
                 bool stale=(DateTime.UtcNow-lastHardware).TotalSeconds>3;
                 lastHardware = DateTime.UtcNow;
-                SampleHardware(stale);
+                SampleHardware(stale,mask,updateHud);
 
             }
             bool controls = expanded && currentPage == "system" && systemPage == "controls";
+            if(expanded && !testMode && DateTime.UtcNow>=nextClientCheck) {
+                nextClientCheck=DateTime.UtcNow.AddSeconds(4);
+                bool running=VpnClientRunning();
+                if(running!=vpnClientRunning){
+                    vpnClientRunning=running;
+                    lastSystemCheck=DateTime.MinValue;
+                    UpdateVpnVisibility();
+                }
+            }
             bool changedNetwork = networkChangedAt > lastSystemCheck && (DateTime.Now - networkChangedAt).TotalSeconds > 1;
-            if (!testMode && !systemBusy && !vpnToggling && expanded &&
+            if (!testMode && !systemBusy && !vpnToggling && (expanded || settings.NotifyVpn) &&
                 (changedNetwork || (DateTime.Now - lastSystemCheck).TotalSeconds >= (controls ? 15 : 45)))
             {
                 if(changedNetwork) {
@@ -566,13 +617,37 @@ namespace Naro
             if (settings.NotificationSound && !testMode) Chirp.Play(Chirp.Tone(settings,Chirp.Group(title,false)));
         }
 
+        private bool drawingClocks;
+        private void SyncClockFrames()
+        {
+            bool run=expanded && !quitting && IsVisible &&
+                ((stopwatchLabel!=null && stopwatch.IsRunning) ||
+                 (data.TimerDueUtc>0 && (timerLabel!=null || (reminderPreview!=null && homeTimerAction.Visibility==Visibility.Visible))));
+            if(run==drawingClocks)return;
+            drawingClocks=run;
+            if(run)CompositionTarget.Rendering+=DrawClockFrame;
+            else CompositionTarget.Rendering-=DrawClockFrame;
+        }
+
+        private void DrawClockFrame(object sender,EventArgs args)
+        {
+            if(stopwatchLabel!=null && stopwatch.IsRunning)stopwatchLabel.Text=ClockText(stopwatch.Elapsed,true);
+            if(data.TimerDueUtc<=0)return;
+            var left=TimeSpan.FromTicks(Math.Max(0,data.TimerDueUtc-DateTime.UtcNow.Ticks));
+            if(timerLabel!=null)timerLabel.Text=ClockText(left,true);
+            if(reminderPreview!=null && homeTimerAction.Visibility==Visibility.Visible)
+                reminderPreview.Text=ClockText(left,true);
+        }
+
         private void RefreshLabels()
         {
+            SyncClockFrames();
             if(quitting)return;
             if(video==null && voice==null && settings.CrownWidget=="Кот")cat.Badge("");
+            if (!testMode && (settings.FollowArtwork || (expanded && clockHome != null) ||
+                (!settings.HideRest && settings.CrownWidget == "Музыка"))) PollMedia();
             if(!expanded && (settings.HideRest || settings.CrownWidget=="Кот") && video==null && voice==null)return;
             UpdateMode();
-            if (!testMode && ((expanded && clockHome!=null) || (!settings.HideRest && settings.CrownWidget=="Музыка"))) PollMedia();
             string badge="";
             switch(settings.CrownWidget){
                 case "Батарея": int level=ReadBattery();badge=level<0?"":level+"%";break;
@@ -588,16 +663,17 @@ namespace Naro
             if (dateLabel != null) dateLabel.Text = DateTime.Now.ToString("ddd, d MMMM", L.Culture);
             if (weatherLabel != null)
             {
-                weatherLabel.Text = weather == null ? settings.City ?? "" : weather[0];
+                string location=weather == null ? settings.City ?? "" : weather[0];
+                weatherLabel.Text = settings.Width<500 ? location.Split(',')[0] : location;
                 weatherTemp.Text = weather == null ? "— °C" : weather[1];
-                weatherDetails.Text = weatherError ?? (weather == null ? (weatherPending ? L.T("loading") : L.T("waiting.for.update")) : weather[2]);
+                string forecast = weatherError ?? (weather == null ? (weatherPending ? L.T("loading") : L.T("waiting.for.update")) : weather[2]);
+                UpdateWeatherIcon();
+                bool compact=settings.Width<500 || battery.Visibility==Visibility.Visible;
+                weatherDetails.Text=compact && weatherError==null && weather!=null && weather.Length>4 ? weather[4] : forecast;
+                weatherDetails.ToolTip=forecast;
+                weatherLabel.ToolTip=location;
             }
-            if (reminderPreview != null)
-            {
-                var next = data.Reminders.OrderBy(item => item.DueUtc).FirstOrDefault();
-                reminderPreview.Text = data.TimerDueUtc>0 && (next==null || data.TimerDueUtc<next.DueUtc)?L.T("timer.value",ClockText(TimeSpan.FromTicks(Math.Max(0,data.TimerDueUtc-DateTime.UtcNow.Ticks)),false)):next == null ? L.T("no.upcoming.reminders") : next.ToString();
-                reminderPreview.ToolTip = next == null ? null : next.ToString();
-            }
+            if (reminderPreview != null) { RefreshUpcoming(); SyncClockFrames(); }
             PaintCounters();
             if (layoutLabel != null) layoutLabel.Text = layout ?? "—";
             PaintSwitches();
@@ -614,7 +690,7 @@ namespace Naro
                 long remaining = data.TimerDueUtc > 0 ? Math.Max(0, data.TimerDueUtc - DateTime.UtcNow.Ticks) : data.TimerRemainingTicks;
                 TimeSpan selected;
                 if(data.TimerDueUtc==0 && remaining==0 && ReadDuration(timerEntry.Text,out selected))remaining=selected.Ticks;
-                timerLabel.Text = ClockText(TimeSpan.FromSeconds(Math.Ceiling(TimeSpan.FromTicks(remaining).TotalSeconds)), false);
+                timerLabel.Text = ClockText(TimeSpan.FromTicks(remaining),data.TimerDueUtc>0 || data.TimerRemainingTicks>0);
             }
             if (stopwatchLabel != null) stopwatchLabel.Text = ClockText(stopwatch.Elapsed, true);
             RefreshOverview();
@@ -622,9 +698,7 @@ namespace Naro
 
         private void PaintCounters(){
             for(int i=0;i<monitors.Count;i++){
-                var view=monitors[i];
-                view.Value.Text=metrics[i]<0?"—":metrics[i].ToString("0")+"%";
-                view.Fill.Width=Math.Max(0,metrics[i]*view.Track.ActualWidth/100);
+                monitors[i].Paint(metrics[i], settings.Animate && expanded);
             }
         }
 
@@ -632,7 +706,7 @@ namespace Naro
         {
             string display = time.TotalHours >= 1 ? ((int)time.TotalHours).ToString("00") + ":" + time.ToString(@"mm\:ss")
                 : time.ToString(@"mm\:ss");
-            return fraction ? display + "." + (time.Milliseconds / 100) : display;
+            return fraction ? display + "." + (time.Milliseconds / 10).ToString("00") : display;
         }
 
     }

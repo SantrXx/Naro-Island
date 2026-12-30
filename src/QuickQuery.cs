@@ -119,7 +119,7 @@ namespace Naro {
             foreach(var folder in children)foreach(var file in Scan(folder,depth+1))yield return file;
         }
         static string Key(string p){return Path.GetFileNameWithoutExtension(p).Replace(" ","").ToLowerInvariant();}
-        internal static string[] Find(string input){
+        internal static string[] Find(string input,System.Threading.CancellationToken cancel=default(System.Threading.CancellationToken)){
             if(input.Length<2 || input.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return new string[0];
             string q=Key(input+".lnk");
             if(q=="windowspowershell" || q=="повершелл" || q=="пауэршелл")q="powershell";
@@ -134,8 +134,10 @@ namespace Naro {
                         .Where(p=>!Regex.IsMatch(Key(p),"uninstall|удалить|деинстал") && Key(p)!="windowspowershell").GroupBy(Key).Select(g=>g.First()).ToArray();
                     expires=DateTime.UtcNow.AddMinutes(2);
                 }
-                return programs.Where(p=>Key(p).Contains(q)).OrderBy(p=>Key(p)==q?0:Key(p).StartsWith(q)?1:2)
+                var exact=programs.Where(p=>Key(p).Contains(q)).OrderBy(p=>Key(p)==q?0:Key(p).StartsWith(q)?1:2)
                     .ThenBy(p=>Key(p).Length).Take(5).ToArray();
+                var variants=SearchRank.Candidates(programs.Take(580).Concat(SearchRank.Recent()),input,cancel);
+                return exact.Concat(variants).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             }
         }
     }

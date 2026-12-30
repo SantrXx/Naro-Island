@@ -24,6 +24,14 @@ namespace Naro
                 method.GetGenericArguments().Length == 1 && method.GetParameters().Length == 1 &&
                 method.GetParameters()[0].ParameterType.Name.StartsWith("IAsyncOperation", StringComparison.Ordinal));
 
+        public static Task WaitAction(object action)
+        {
+            var convert=typeof(System.WindowsRuntimeSystemExtensions).GetMethods().Single(method =>
+                method.Name=="AsTask" && !method.IsGenericMethod && method.GetParameters().Length==1 &&
+                method.GetParameters()[0].ParameterType.Name=="IAsyncAction");
+            return (Task)convert.Invoke(null,new[]{action});
+        }
+
         public static Task<T> Wait<T>(object operation)
         {
             return (Task<T>)AsTask.MakeGenericMethod(typeof(T)).Invoke(null, new[] { operation });
@@ -223,7 +231,7 @@ namespace Naro
         }
 
         [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window,int command);
-        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr window);
         private static IntPtr HappWindow()
         {
             foreach(var p in Process.GetProcessesByName("Happ"))
@@ -342,23 +350,18 @@ namespace Naro
             [FieldOffset(8)]public double Value;
         }
         [DllImport("pdh.dll")] private static extern uint PdhGetFormattedCounterValue(IntPtr counter,uint flags,IntPtr type,out Reading result);
-        private IntPtr query, gpu,utility;
+        private IntPtr query,cpuQuery,gpu,utility;
         private long previousIdle, previousTotal;
 
-        public Hardware()
+        public double[] Read(int mask=28)
         {
-            if (PdhOpenQuery(null, IntPtr.Zero, out query) == 0)
-                {
+            if((mask&8)!=0 && query==IntPtr.Zero && PdhOpenQuery(null,IntPtr.Zero,out query)==0)
                 PdhAddEnglishCounter(query, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out gpu);
-                PdhAddEnglishCounter(query, @"\Processor Information(_Total)\% Processor Utility",IntPtr.Zero,out utility);
-                }
-        }
-
-        public double[] Read()
-        {
+            if((mask&4)!=0 && cpuQuery==IntPtr.Zero && PdhOpenQuery(null,IntPtr.Zero,out cpuQuery)==0)
+                PdhAddEnglishCounter(cpuQuery, @"\Processor Information(_Total)\% Processor Utility",IntPtr.Zero,out utility);
             double cpu = -1, ram = -1;
             long idle, kernel, user;
-            if (GetSystemTimes(out idle, out kernel, out user))
+            if ((mask&4)!=0 && GetSystemTimes(out idle, out kernel, out user))
             {
                 long total = kernel + user;
                 if (previousTotal > 0 && total > previousTotal)
@@ -367,11 +370,11 @@ namespace Naro
                 previousTotal = total;
             }
             var memory = new Memory { Length = (uint)Marshal.SizeOf(typeof(Memory)) };
-            if (GlobalMemoryStatusEx(ref memory) && memory.Total>0)
+            if ((mask&16)!=0 && GlobalMemoryStatusEx(ref memory) && memory.Total>0)
                 ram=Clamp(100.0*(memory.Total-memory.Available)/memory.Total);
-            bool ready=query!=IntPtr.Zero && PdhCollectQueryData(query)==0;
+            bool ready=(mask&8)!=0 && query!=IntPtr.Zero && PdhCollectQueryData(query)==0;
             Reading result;
-            if(ready && utility!=IntPtr.Zero && PdhGetFormattedCounterValue(utility,0x200,IntPtr.Zero,out result)==0 && result.Status<=1)
+            if((mask&4)!=0 && cpuQuery!=IntPtr.Zero && PdhCollectQueryData(cpuQuery)==0 && utility!=IntPtr.Zero && PdhGetFormattedCounterValue(utility,0x200,IntPtr.Zero,out result)==0 && result.Status<=1)
                 cpu=Clamp(result.Value);
             return new[] { cpu, ready ? ReadGpu() : -1, ram };
         }
@@ -409,6 +412,7 @@ namespace Naro
         public void Dispose()
         {
             if (query != IntPtr.Zero) PdhCloseQuery(query);
+            if (cpuQuery != IntPtr.Zero) PdhCloseQuery(cpuQuery);
         }
     }
 }

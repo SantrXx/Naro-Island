@@ -37,7 +37,7 @@ namespace Naro
         }
         private void CreateFinder(Grid root){
             var row=new DockPanel();
-            var icon=Ui.Icon("\uE721","Accent",19);
+            var icon=Ui.Icon("\uE721","AccentInk",19);
             icon.Margin=new Thickness(3,0,12,5);
             row.Children.Add(icon);
             var close=Ui.IconButton("\uE711",L.T("close.search"),()=>CloseFinder(true));
@@ -57,15 +57,27 @@ namespace Naro
             webButton.Margin=new Thickness(0);
             var footer=new DockPanel();
             DockPanel.SetDock(webButton,Dock.Right);footer.Children.Add(webButton);
+            var preview=Ui.Button(L.T("files.preview"),()=>{
+                var selected=matches.SelectedItem as ListBoxItem;
+                if(selected!=null && selected.Tag is string)PreviewFile((string)selected.Tag);
+            });
+            preview.ToolTip=L.T("files.space")+" · F3";
+            preview.Visibility=Visibility.Collapsed;
+            matches.SelectionChanged+=(s,e)=>{
+                var selected=matches.SelectedItem as ListBoxItem;
+                preview.Visibility=selected!=null && selected.Tag is string?Visibility.Visible:Visibility.Collapsed;
+            };
+            preview.Margin=new Thickness(0,0,5,0);
+            DockPanel.SetDock(preview,Dock.Right);footer.Children.Add(preview);
             var hint=finderHint=Ui.Text(L.T("enter.to.open.ctrl.enter.to"),11,"Muted");
-            hint.VerticalAlignment=VerticalAlignment.Center;
+            hint.VerticalAlignment=VerticalAlignment.Center;hint.TextTrimming=TextTrimming.CharacterEllipsis;
             footer.Children.Add(hint);
             finder=new Border{VerticalAlignment=VerticalAlignment.Top,Background=Brushes.Black,
                 Padding=new Thickness(18,19,18,16),CornerRadius=new CornerRadius(0,0,22,22),
                 Child=Ui.Stack(row,matches,footer),Visibility=Visibility.Collapsed,
                 RenderTransform=new TranslateTransform()};
             root.Children.Add(finder);
-            Deactivated+=(s,e)=>{if(finding && !testMode)CloseFinder(true);};
+            Deactivated+=(s,e)=>{if(finding && !testMode && fileViewer==null)CloseFinder(true);};
         }
         private int FinderMs(){return settings.Animate?Math.Max(85,Math.Min(260,settings.MotionMs/2)):0;}
         private static void Tween(UIElement element,double from,double to,int ms){
@@ -125,10 +137,15 @@ namespace Naro
             UpdateOverlayVisibility();
         }
         private void FinderKey(KeyEventArgs e){
-            if(e.Key==Key.Escape)CloseFinder(true);
-            else if(e.Key==Key.Enter && Keyboard.FocusedElement is Button)return;
+            if((e.Key==Key.F3 || e.Key==Key.Space && matches.IsKeyboardFocusWithin && !(e.OriginalSource is TextBox)) && Keyboard.Modifiers==ModifierKeys.None){
+                var row=matches.SelectedItem as ListBoxItem;
+                if(row==null || !(row.Tag is string))return;
+                PreviewFile((string)row.Tag);
+            }
+            else if(e.Key==Key.Escape)CloseFinder(true);
+            else if(e.Key==Key.Enter && e.OriginalSource is Button)return;
             else if(e.Key==Key.Enter){
-                if(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || webButton.IsKeyboardFocused)SearchWeb();
+                if(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || e.OriginalSource == webButton)SearchWeb();
                 else UseMatch(Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
             }
             else if(e.Key==Key.Up || e.Key==Key.Down){
@@ -177,7 +194,22 @@ namespace Naro
             var token=lookup.Token;
             try{
                 await Task.Delay(100,token);
-                var apps=testFolders==null?await Task.Run(()=>AppIndex.Find(text),token):new string[0];
+                var currency=Currency.Parse(text);
+                if(currency!=null){
+                    try{
+                        var rates=await currency.Fetch(token);
+                        token.ThrowIfCancellationRequested();
+                        string answer=currency.Convert(rates);
+                        if(answer==null){matches.Tag=L.T("rates.no");return;}
+                        var hint=L.T(rates.World?"rates.world":"rates.date",rates.Date);
+                        if(DateTime.UtcNow-rates.Loaded>=TimeSpan.FromHours(1))hint=L.T("rates.cached")+" · "+hint;
+                        Offer(answer,hint,async()=>{
+                            if(await WriteClipboard(()=>clipboard.WriteText(answer)))CloseFinder(true);
+                        });
+                    }catch(Exception){if(!token.IsCancellationRequested)matches.Tag=L.T("rates.fail");}
+                    return;
+                }
+                var apps=testFolders==null?await Task.Run(()=>AppIndex.Find(text,token),token):new string[0];
                 token.ThrowIfCancellationRequested();
                 string[] roots=testFolders;
                 string folder;
@@ -192,7 +224,7 @@ namespace Naro
                     token.ThrowIfCancellationRequested();
                     paths.AddRange(await part);
                     if(paths.Count==0)continue;
-                    var sorted=apps.Concat(await Task.Run(()=>FileSearch.Sorted(paths,text),token)).Distinct(StringComparer.OrdinalIgnoreCase).Take(60).ToArray();
+                    var sorted=await Task.Run(()=>SearchRank.Merge(apps,paths,text,roots!=null),token);
                     token.ThrowIfCancellationRequested();
                     var old=matches.SelectedItem as ListBoxItem;
                     bool first=matches.Items.Count==0,keep=matches.SelectedIndex>0;
@@ -201,7 +233,8 @@ namespace Naro
                         bool app=apps.Contains(path);
                         string display=app?Path.GetFileNameWithoutExtension(path):Path.GetFileName(path);
                         if(app && display=="powershell")display="Windows PowerShell";
-                        var name=Ui.Text(display,13,app?"Accent":"Ink",true);
+                        if(app && display=="calc")display=L.English?"Calculator":"Калькулятор";
+                        var name=Ui.Text(display,13,app?"AccentInk":"Ink",true);
                         var dir=Ui.Text((app?L.T("app"):"")+Path.GetDirectoryName(path),11,"Muted");
                         dir.Margin=new Thickness(0,2,0,0);
                         dir.TextTrimming=name.TextTrimming=TextTrimming.CharacterEllipsis;

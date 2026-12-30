@@ -62,7 +62,7 @@ namespace Naro {
                 await Task.Delay(150);
                 var screen=Forms.Screen.FromRectangle(frame).Bounds;
                 using(var snapshot=Capture.Snapshot(screen,false)){
-                    var picker=new AreaPicker(snapshot,screen,L.T("select.just.the.ping.number"));
+                    var picker=new AreaPicker(snapshot,screen,L.T("select.just.the.ping.number"),settings.Animate);
                     if(picker.ShowDialog()!=true)return;
                     var zone=PingZone.From(picker.DesktopArea,frame);
                     var zones=new Dictionary<string,PingZone>(settings.PingZones);

@@ -22,6 +22,9 @@ namespace Naro
         private Button revealFile, noticeAction;
         private Border noticeHost;
         private TextBlock noticeTitle, noticeText;
+        private Border noticeBadge;
+        private readonly ScaleTransform badgeScale=new ScaleTransform();
+        private DockPanel noticeRow;
         private NotchMessage activeNotice;
         private DateTime hideNoticeAt, nextIdle;
         private bool dismissingNotice, idleLeft;
@@ -32,6 +35,7 @@ namespace Naro
             public string Kind, Text, FilePath;
             public string Title { get { return L.Label(Kind); } }
             public bool Layout, Stored, AreaShot;
+            public WeakReference<CaptureItem> Result;
             public System.Windows.Media.Imaging.BitmapSource Image;
             public bool Alarm { get { return NoticeIsAlarm(Kind); } }
         }
@@ -46,66 +50,111 @@ namespace Naro
 
         private void CreateNotice()
         {
-            noticeTitle = Ui.Text("", 13, "Ink", true);
+            noticeTitle = Ui.Text("", 14, "Ink", true);
             noticeText = Ui.Text("", 12, "Muted");
             noticeText.Margin = new Thickness(0, 1, 0, 0);
             noticeText.MaxHeight = 32;
             noticeText.TextTrimming = TextTrimming.CharacterEllipsis;
-            var symbol = Ui.Icon("\uEA8F", "Accent", 15);
-            symbol.Margin = new Thickness(0, 0, 10, 0);
+            var symbol=noticeBadge=new Border { RenderTransform=badgeScale, RenderTransformOrigin=new Point(.5,.5), Margin=new Thickness(0,0,9,0), VerticalAlignment=VerticalAlignment.Center };
             var caption = new DockPanel();
             DockPanel.SetDock(symbol, Dock.Left);
             caption.Children.Add(symbol);
             caption.Children.Add(Ui.Stack(noticeTitle, noticeText));
             var openLog = noticeAction = Ui.Button(L.T("ui.open.event.log"), () =>
             {
-                if(activeNotice!=null && activeNotice.Kind=="download.complete" && activeNotice.FilePath!=null){ OpenNoticeFile(false); return; }
+                if(activeNotice!=null && activeNotice.Kind=="up.title"){DismissNotice();UpdateDialog();return;}
+                if(live!=null && activeNotice==live){if(voice!=null)voice.Stop();return;}
+                if(activeNotice!=null && activeNotice.Alarm){DismissNotice();Navigate("work","time",true);return;}
                 string destination = activeNotice != null && activeNotice.Layout ? "controls" : "activity";
                 bool result = activeNotice != null && new[] { "screenshot", "video", "dictation", "QR", "screen.text" }.Contains(activeNotice.Kind);
+                if(!result && activeNotice!=null && activeNotice.FilePath!=null){
+                    if(activeNotice.Kind=="media.run"){
+                        string file=activeNotice.FilePath;
+                        DismissNotice();
+                        Safe(L.T("media.transcript"),()=>EditTranscript(file));
+                    }else OpenNoticeFile(false);
+                    return;
+                }
+                CaptureItem item;
+                if (result && activeNotice.Result != null && activeNotice.Result.TryGetTarget(out item))
+                {
+                    int index = captures.IndexOf(item);
+                    if (index >= 0) SelectCapture(index);
+                }
                 DismissNotice();
                 if (result) Navigate("capture", null, true);
                 else Navigate("system", destination, true);
             });
             openLog.Margin = new Thickness(0);
-            openLog.Padding = new Thickness(8, 0, 4, 0);
+            openLog.Padding = new Thickness(3, 0, 2, 0);
             openLog.BorderThickness = new Thickness(0);
             openLog.Background = Brushes.Transparent;
             openLog.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             openLog.Content = caption;
-            var close = Ui.IconButton("\uE711", L.T("ui.dismiss.notification"), DismissNotice);
+            var close = Ui.IconButton("\uE711", L.T("ui.dismiss.notification"), ()=>{
+                // Hide just the live transcript. The recording still has its
+                // tray command, microphone badge and original hotkey.
+                if(activeNotice==live)live=null;
+                DismissNotice();
+            });
             close.Margin = new Thickness(4, 0, 0, 0);
-            close.Width = 29;
+            close.Content=Surface.Glyph("close","Muted",14);
+            close.Width = 28;
+            close.Background=Surface.Tint("Pearl",23);
             close.MinHeight = 30;
             close.VerticalAlignment = VerticalAlignment.Center;
-            var row = new DockPanel { LastChildFill = true };
+            var row = noticeRow = new DockPanel { LastChildFill = true };
             DockPanel.SetDock(close, Dock.Right);
             row.Children.Add(close);
             revealFile=Small("\uE8A5",L.T("show.in.file.explorer"),() => OpenNoticeFile(true));
-            revealFile.Content = OutlineIcon("M1 16V3Q1 2 2 2H8L10 5H18Q19 5 19 6V16Q19 17 18 17H2Q1 17 1 16Z M1 8H19");
+            revealFile.Content = Surface.Glyph("folder","Muted",18);
             revealFile.Visibility=Visibility.Collapsed;
             DockPanel.SetDock(revealFile,Dock.Right);
             row.Children.Add(revealFile);
+            noticeMore=Small("\uE712",L.T("files.more"),NoticeActions);
+            noticeMore.Width=24;
+            noticeMore.Visibility=Visibility.Collapsed;
+            DockPanel.SetDock(noticeMore,Dock.Right);
+            row.Children.Add(noticeMore);
             MakeShotActions(row);
             row.Children.Add(openLog);
-            row.SizeChanged+=(s,e)=>{
-                bool small=shotTools.Visibility==Visibility.Visible && row.ActualWidth<305;
-                symbol.Visibility=small?Visibility.Collapsed:Visibility.Visible;
-                noticeTitle.FontSize=small?11:13;
-                if(shotTools.Visibility==Visibility.Visible){
-                    foreach(Button tool in shotTools.Children)tool.Width=small?26:32;
-                    revealFile.Width=small?26:32;
-                    noticeTitle.Text=small?L.T("snapshot"):L.T("screenshot");
-                }else revealFile.Width=32;
-            };
+            row.SizeChanged+=(s,e)=>FitNotice();
             noticeHost = new Border
             {
-                Width = CatNotch.NoticeWidth - 37, Height = 62, Padding = new Thickness(4),
-                CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(0),
-                BorderBrush = Ui.Brush("Edge"), Background = Ui.Brush("Card"),
+                Width = CatNotch.NoticeWidth - 37, Height = 62, Padding = new Thickness(5,2,9,2),
+                CornerRadius = new CornerRadius(21), BorderThickness = new Thickness(1),
+                BorderBrush = Brushes.Transparent, Background = Brushes.Black,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(0, 59, 0, 0), RenderTransform = noticeOffset,
                 Child = row, Visibility = Visibility.Hidden, IsHitTestVisible = false
             };
+        }
+
+        private void FitNotice()
+        {
+            if(activeNotice==null) return;
+            bool shot=shotTools.Visibility==Visibility.Visible;
+            bool small=shot && noticeRow.ActualWidth<305;
+            noticeBadge.Visibility=small?Visibility.Collapsed:Visibility.Visible;
+            noticeTitle.FontSize=small?11.5:14;
+            if(shot) {
+                foreach(Button tool in shotTools.Children) tool.Width=small?24:30;
+                noticeTitle.Text=small?L.T("snapshot"):L.T("screenshot");
+            }
+            revealFile.Width=small?24:30;
+        }
+
+        private void PaintNotice()
+        {
+            string key=new[]{"keyboard","bt","power","download","shot","time","bell","bell"}
+                [Chirp.Group(activeNotice.Kind,activeNotice.Layout)];
+            if(activeNotice==live || activeNotice.Kind=="dictation")key="voice";
+            if(activeNotice.Kind=="video")key="video";
+            if(activeNotice.Kind=="screen.text")key="ocr";
+            if(activeNotice.Kind=="QR")key="qr";
+            if(activeNotice.Kind=="vpn.notice.connected" || activeNotice.Kind=="vpn.notice.disconnected")key="vpn";
+            noticeBadge.Child = new Border { Width = 36, Height = 36, Child = Surface.Glyph(key,"Muted",22) };
+            FitNotice();
         }
 
         private void EnqueueNotice(string title, string text, bool keyboard = false, string filePath=null, bool areaShot=false)
@@ -113,13 +162,16 @@ namespace Naro
             if (quitting) return;
             var message = new NotchMessage { Kind = L.LegacyKey(title), Text = text, Layout = keyboard, FilePath=filePath, AreaShot=areaShot };
             if ((settings.Quiet || overlayHidden) && !message.Alarm) return;
+            if (captures.Count > 0 && (message.Kind == "screenshot" || message.Kind == "video" ||
+                message.Kind == "dictation" || message.Kind == "screen.text" || message.Kind == "QR"))
+                message.Result = new WeakReference<CaptureItem>(captures[captureIndex]);
             if(message.Kind=="screenshot" && (filePath==null || areaShot))message.Image=captureImage;
             if (keyboard && activeNotice != null && activeNotice.Layout && !dismissingNotice)
             {
                 activeNotice.Text = text;
                 noticeText.Text = text;
                 noticeText.ToolTip = text;
-                hideNoticeAt = DateTime.Now.AddSeconds(1.7);
+                hideNoticeAt = DateTime.Now.AddSeconds(settings.NoticeSeconds);
                 return;
             }
             if (keyboard)
@@ -163,30 +215,40 @@ namespace Naro
         {
             if (activeNotice != null)
             {
-                if (!shotBusy && !dismissingNotice && now >= hideNoticeAt && !noticeHost.IsMouseOver) DismissNotice();
+                if(live!=null && activeNotice==live && pendingNotices.Any(n=>n.Alarm))DismissNotice();
+                if (activeNotice!=live && !shotBusy && !dismissingNotice && now >= hideNoticeAt && !noticeHost.IsMouseOver) DismissNotice();
                 if (!dismissingNotice || (double)GetValue(NoticeProperty) > .001) return;
                 activeNotice = null;
+                DrawJob();
                 dismissingNotice = false;
                 noticeHost.Visibility = Visibility.Hidden;
             }
-            if (pendingNotices.Count == 0) return;
-            activeNotice = pendingNotices.Dequeue();
-            if(settings.CatSound && !activeNotice.Alarm && !testMode)
+            if (pendingNotices.Count == 0 && live==null) return;
+            if(live!=null && pendingNotices.Any(n=>n.Alarm)){
+                while(!pendingNotices.Peek().Alarm)pendingNotices.Enqueue(pendingNotices.Dequeue());
+                activeNotice=pendingNotices.Dequeue();
+            }else activeNotice = live??pendingNotices.Dequeue();
+            DrawJob();
+            if(activeNotice!=live && settings.CatSound && !activeNotice.Alarm && !testMode)
                 Chirp.Play(Chirp.Tone(settings,Chirp.Group(activeNotice.Kind,activeNotice.Layout)));
             revealFile.Visibility=activeNotice.FilePath==null ? Visibility.Collapsed : Visibility.Visible;
             bool shot=activeNotice.Kind=="screenshot" && (activeNotice.FilePath!=null || activeNotice.Image!=null);
             shotTools.Visibility=shot?Visibility.Visible:Visibility.Collapsed;
+            noticeMore.Visibility=shot || activeNotice.FilePath!=null ? Visibility.Visible : Visibility.Collapsed;
             shotShelf.IsEnabled=!activeNotice.Stored;
             shotPin.Visibility = activeNotice.AreaShot && activeNotice.Image != null ? Visibility.Visible : Visibility.Collapsed;
-            string actionLabel = L.T(activeNotice.Kind == "download.complete" ? "download.open" : "ui.open.event.log");
+            string actionLabel = L.T(activeNotice.Alarm ? "time" : activeNotice.Kind=="media.run"?"media.transcript":activeNotice.Kind=="download.complete"?"download.open":activeNotice.FilePath!=null && activeNotice.Result==null ? "open.file" :
+                activeNotice.Result != null ? "capture.results" : "ui.open.event.log");
+            if(activeNotice==live || activeNotice.Kind=="up.title")actionLabel=activeNotice.Title;
             noticeAction.ToolTip = actionLabel;
             AutomationProperties.SetName(noticeAction, actionLabel);
             noticeTitle.Text = activeNotice.Title;
             noticeTitle.TextWrapping=TextWrapping.NoWrap;noticeTitle.TextTrimming=TextTrimming.CharacterEllipsis;
             noticeText.Text = shot?(activeNotice.FilePath==null?L.T("ui.on.clipboard"):"PNG"):activeNotice.Text;
             noticeText.ToolTip = activeNotice.Text;
+            PaintNotice();
             noticeHost.Visibility = Visibility.Visible;
-            hideNoticeAt = now.AddSeconds(activeNotice.Layout ? 1.7 : settings.NoticeSeconds);
+            hideNoticeAt = now.AddSeconds(settings.NoticeSeconds);
             AnimateShell(NoticeProperty, 1, settings.Animate);
         }
 
@@ -199,6 +261,7 @@ namespace Naro
 
         private void ToggleFromNotch()
         {
+            if(!expanded && fileJobs.Any(x=>!x.Finished)){ShowJobs();return;}
             if (!expanded || (double)GetValue(RevealProperty) < .96) Expand(false);
             else Collapse();
         }
@@ -210,14 +273,19 @@ namespace Naro
             if (!expanded && !waitForExit && (settings.Hover || settings.HideRest) && overCrown && now >= suppressHover)
             {
                 if (hoverAt == DateTime.MinValue) hoverAt = now;
-                if ((now - hoverAt).TotalMilliseconds >= settings.HoverDelay) Expand(false);
+                if ((now - hoverAt).TotalMilliseconds >= settings.HoverDelay)
+                {
+                    Expand(false);
+                    return;
+                }
             }
             else hoverAt = DateTime.MinValue;
 
             if(!expanded)return;
-            bool inside = cat.Contains(position);
+            // The pointer can still be on the activation strip while the panel grows from zero.
+            bool inside = (settings.HideRest && overCrown) || cat.Contains(position);
             if (inside) manualOpenUntil = DateTime.MinValue;
-            if (expanded && settings.AutoHide && now >= manualOpenUntil && pin.IsChecked != true && !editing && !inside)
+            if (expanded && tour==-2 && settings.AutoHide && now >= manualOpenUntil && pin.IsChecked != true && !editing && !inside)
             {
                 if (leaveAt == DateTime.MinValue) leaveAt = now;
                 if ((now - leaveAt).TotalMilliseconds >= settings.CloseDelay) Collapse();
@@ -267,44 +335,86 @@ namespace Naro
             if (body == null || noticeHost == null) return;
             double open = (double)GetValue(RevealProperty);
             double notice = (double)GetValue(NoticeProperty);
-            cat.SetSurface(open, notice);
-            double contents = Math.Max(0, Math.Min(1, (open - .39) / .44));
-            body.Opacity = contents;
-            bodyOffset.Y = -17 * (1 - open);
+            cat.SetSurface(open, notice, settings.NoticeCat);
+            double noticeTop = settings.NoticeCat ? CatNotch.FaceBand : CatNotch.CompactNoticeTop;
+            noticeHost.Margin = new Thickness(0, noticeTop, 0, 0);
+            double contents = Math.Max(0, Math.Min(1, (open - .32) / .61));
+            body.Opacity = contents * contents * (3 - 2 * contents);
+            bodyOffset.Y = -13 * (1 - contents) * (1 - contents);
             // The message temporarily occupies the wordmark slot. Keep controls under the cursor still.
             double logicalWidth=Width/Math.Max(.65,Math.Min(1.45,settings.Zoom/100.0));
             notch.Width=open>.65?74:crownHitWidth;
             double available = Math.Max(160, logicalWidth - actionWidth - 52);
             double closedWidth = CatNotch.NoticeWidth - 37;
             double targetWidth = Math.Min(available, 410);
-            noticeHost.Width = closedWidth + (targetWidth - closedWidth) * open;
-            noticeHost.Height = 62 - 12 * open;
-            noticeOffset.X = (22 + (targetWidth - logicalWidth) / 2) * open;
-            noticeText.MaxHeight = open > .5 ? 16 : 32;
+            if(activeNotice!=null || notice>0){
+                noticeHost.Width = closedWidth + (targetWidth - closedWidth) * open;
+                noticeHost.Height = 62 - 12 * open;
+                noticeOffset.X = (22 + (targetWidth - logicalWidth) / 2) * open;
+                noticeText.MaxHeight = open > .5 ? 16 : 32;
+            }
             if (logoRow != null) logoRow.Opacity = 1 - Math.Min(1, notice * 2);
             body.Visibility = expanded || open > .001 ? Visibility.Visible : Visibility.Hidden;
             body.IsHitTestVisible = expanded && open >= .94;
             noticeHost.Opacity = Math.Max(0, Math.Min(1, (notice - .38) / .52));
-            noticeOffset.Y = -10 * (1 - notice) - 54 * open;
+            // Follow the shell's animation clock, including reversals and reduced motion.
+            if(activeNotice!=null) {
+                double remaining=1-noticeHost.Opacity;
+                badgeScale.ScaleX=badgeScale.ScaleY=1-.23*remaining*remaining;
+            }
+            noticeOffset.Y = -10 * (1 - notice) - (noticeTop - CatNotch.CompactNoticeTop) * open;
             noticeHost.IsHitTestVisible = activeNotice != null && !dismissingNotice && notice >= .93;
         }
 
+        private TimeSpan TransitionTime()
+        {
+            return TimeSpan.FromMilliseconds(Math.Max(100, Math.Min(270, settings.MotionMs * .68)));
+        }
+
+        private void AnimateArrival(UIElement element, double x, double y)
+        {
+            if (!settings.Animate) return;
+            var duration = TransitionTime();
+            var offset = new TranslateTransform();
+            element.RenderTransform = offset;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            if (x != 0) offset.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(x, 0, duration)
+                { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+            if (y != 0) offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y, 0, duration)
+                { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+            element.BeginAnimation(OpacityProperty, new DoubleAnimation(.35, 1, duration)
+                { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        }
+
+        private int revealSequence;
         private void AnimateShell(DependencyProperty property, double target, bool animate)
         {
             double start = (double)GetValue(property);
+            int sequence=property==RevealProperty?++revealSequence:0;
             if (!animate || Math.Abs(target - start) < .001)
             {
+                if(sequence!=0)body.CacheMode=null;
                 SetCurrentValue(property, target);
                 BeginAnimation(property, null);
                 ApplyShell();
                 return;
             }
-            double duration = (property == NoticeProperty ? 410 : Math.Max(120,Math.Min(1200,settings.MotionMs))) * (.55 + .45 * Math.Abs(target - start));
+            double duration = (property == NoticeProperty ? Math.Max(155, Math.Min(410, settings.MotionMs * 1.12)) :
+                Math.Max(120,Math.Min(1200,settings.MotionMs))) * (.38 + .62 * Math.Abs(target - start));
+            if (target == 0) duration *= .82;
             var transition = new DoubleAnimation(start, target, TimeSpan.FromMilliseconds(duration))
             {
                 FillBehavior = FillBehavior.HoldEnd,
                 EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
             };
+            if(sequence!=0 && !settings.SoftwarePanel && (RenderCapability.Tier>>16)>0){
+                // Composite a single layer for the moving/fading page, then
+                // restore native text rendering as soon as the motion finishes.
+                if(body.CacheMode==null)body.CacheMode=new BitmapCache{
+                    RenderAtScale=Math.Max(1,settings.Zoom/100.0)
+                };
+                transition.Completed+=(s,e)=>{if(revealSequence==sequence)body.CacheMode=null;};
+            }else if(sequence!=0)body.CacheMode=null;
             BeginAnimation(property, transition, HandoffBehavior.SnapshotAndReplace);
         }
 
@@ -314,7 +424,7 @@ namespace Naro
             string label = keepOpen ? L.T("ui.unpin.panel") : L.T("ui.pin.panel");
             pin.ToolTip = label;
             AutomationProperties.SetName(pin, label);
-            pin.Content = Ui.Icon(keepOpen ? "\uE77A" : "\uE718", keepOpen ? "Accent" : "Muted", 15);
+            pin.Content = Surface.Glyph(keepOpen?"pinned":"pin", keepOpen ? "AccentInk" : "Muted", 18);
             leaveAt = manualOpenUntil = DateTime.MinValue;
         }
     }

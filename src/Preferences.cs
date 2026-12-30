@@ -59,17 +59,23 @@ namespace Naro
                 throw;
             }
             settings = next;
+            if(previous.SoftwarePanel!=next.SoftwarePanel)SetPanelRenderer();
+            if(previous.LanMode!=next.LanMode || previous.ProtectedLanPin!=next.ProtectedLanPin)ConfigureLan();
             if (next.InterfaceLanguage != L.Language)
                 MessageBox.Show(this, L.T("language.restart.message"), L.T("naro.settings"), MessageBoxButton.OK, MessageBoxImage.Information);
             SyncHud();
             if(previous.GeoVpn!=next.GeoVpn || previous.VpnClient!=next.VpnClient || previous.Vpn!=next.Vpn)
+            {
+                if (previous.VpnClient != next.VpnClient || previous.Vpn != next.Vpn) observedVpnClient = null;
                 SetVpnState(false,null,L.T("checking"));
+            }
             lastSystemCheck = DateTime.MinValue;
             if(previous.NotifyDownloads!=next.NotifyDownloads) WatchDownloads();
             if (next.Quiet) SilenceNotices();
             if (previous.TimerMinutes != next.TimerMinutes) timerInput = null;
             if (!next.IdleMotion || !next.FollowPointer) cat.StopMotion();
             SetAccent();
+            UpdatePin();
             if (!next.Animate)
             {
                 cat.StopMotion();
@@ -84,9 +90,10 @@ namespace Naro
             }
             if (previous.PingHost != next.PingHost) pingResult = null;
             if (!settings.Clipboard) clipDelay.Stop();
-            else if (previous.HistoryLimit != next.HistoryLimit)
+            else if (!previous.Clipboard) clipSeen=Platform.GetClipboardSequenceNumber();
+            if (next.Clipboard && previous.HistoryLimit != next.HistoryLimit)
                 Safe(L.T("clipboard"), () => clipboard.Save(next.HistoryLimit));
-            headerActions.Children[3].SetValue(ToolTipProperty,L.T("search.2")+Shortcut("search",""));
+            headerActions.Children[2].SetValue(ToolTipProperty,L.T("search.2")+Shortcut("search",""));
             Reposition(); Render();
             SetStatus(L.T("settings.saved"));
         }
@@ -98,9 +105,15 @@ namespace Naro
         private readonly Dictionary<string, TextBox> keys = new Dictionary<string, TextBox>();
         private readonly StackPanel categories = new StackPanel();
         private readonly Dictionary<string, StackPanel> groups = new Dictionary<string, StackPanel>();
+        private readonly TextBox shotFolder,videoFolder,recorderFolder,dictationFolder;
+        private readonly TextBox ollama;
+        private readonly CheckBox autoUpdate;
+        private readonly CheckBox softwarePanel;
+        private readonly CheckBox recordPanel,skipQuestions,askTranscript,spectrumSwitch,allowTranslation;
+        private readonly ComboBox transcriptFormat,translationDirection,translationService;
         private readonly ComboBox interfaceLanguage = new ComboBox();
         private readonly ComboBox[] tones=new ComboBox[Chirp.Groups.Length];
-        private readonly CheckBox hideRest, geoVpn, catSound, downloadAlerts, hideFullscreen, hideRecording, autoHide, idleMotion, followPointer, quiet, showWeather, trackImages, trackFiles;
+        private readonly CheckBox noticeCat, notifyVpn, followArtwork, hideRest, geoVpn, catSound, downloadAlerts, hideFullscreen, hideRecording, autoHide, idleMotion, followPointer, quiet, showWeather, trackImages, trackFiles;
         private readonly CheckBox closeAfterCopy, saveShots, copyShots, recordCursor, wrapText;
         private readonly ComboBox vpnClient = new ComboBox();
         private readonly ComboBox format=new ComboBox{MinHeight=30}, quality=new ComboBox{MinHeight=30};
@@ -125,14 +138,18 @@ namespace Naro
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
+            AllowsTransparency=true;
             MinWidth = 390;
             Width = Math.Min(735, SystemParameters.WorkArea.Width - 24);
             Height = Math.Min(620, SystemParameters.WorkArea.Height - 30);
-            Background = Ui.Brush("Background");
+            Background = Brushes.Transparent;
             Foreground = Ui.Brush("Ink");
-            var title = Ui.Heading(L.T("naro.settings"), 17);
+            var title = Ui.Text(L.T("naro.settings") + "  ·  " + Program.Version, 19, "Ink", true);
+            title.VerticalAlignment=VerticalAlignment.Center;
             var close = Ui.IconButton("\uE8BB", L.T("close"), Close);
-            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+            close.Margin = new Thickness(0);
+            close.Background = Brushes.Transparent;
+            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 16) };
             header.MouseLeftButtonDown += (s, e) =>
             {
                 if (e.ButtonState == MouseButtonState.Pressed) DragMove();
@@ -143,10 +160,21 @@ namespace Naro
             var root = new DockPanel();
             DockPanel.SetDock(header, Dock.Top); root.Children.Add(header);
             issue = Ui.Text("", 12, "Red", true);
-            var footer = Ui.Stack(issue, Ui.Row(Ui.Button(L.T("save.settings"), Save, true), Ui.Button(L.T("cancel"), Close)));
+            var save = Ui.Primary(L.T("save.settings"), Save);
+            var cancel = Ui.Button(L.T("cancel"), Close);
+            save.Margin = new Thickness(9,0,0,0);
+            save.Padding = new Thickness(17,7,17,7);
+            cancel.Margin = new Thickness(0);
+            cancel.Padding = new Thickness(16,7,16,7);
+            cancel.MinHeight = save.MinHeight;
+            var buttons = new StackPanel { Orientation=Orientation.Horizontal, Children={cancel,save} };
+            DockPanel.SetDock(buttons,Dock.Right);
+            issue.VerticalAlignment=VerticalAlignment.Center;
+            issue.Margin=new Thickness(0,0,12,0);
+            var footer = new DockPanel { Children={buttons,issue} };
             footer.Margin = new Thickness(0, 12, 0, 0);
             DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
-            categories.Width = 166;
+            categories.Width = 178;
             categories.Margin = new Thickness(0, 0, 13, 0);
             DockPanel.SetDock(categories, Dock.Left);
             var categoryScroll = new ScrollViewer { Content = categories, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -155,16 +183,17 @@ namespace Naro
             scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             var groupCard = Ui.Card(scroll, 2);
             groupCard.Margin = new Thickness(0);
-            groupCard.BorderThickness=new Thickness(1,0,0,0);
+            groupCard.Padding=new Thickness(4,6,6,6);
             root.Children.Add(groupCard);
-            Content = new Border { Background = Ui.Brush("Background"), BorderThickness = new Thickness(0),
-                BorderBrush = Ui.Brush("Edge"), Padding = new Thickness(17), Child = root };
+            Content = new Border { Background = Ui.Brush("Background"), BorderThickness = new Thickness(1),
+                BorderBrush = Ui.Brush("Edge"), CornerRadius=new CornerRadius(21), Padding = new Thickness(17), Child = root };
 
             accent = Ui.Entry(settings.Accent, L.T("accent.color"), 110);
             width = Ui.Entry(settings.Width.ToString(), L.T("panel.width"), 110);
             display = Screens(settings.PanelScreen, L.T("primary.monitor"));
             capture = Screens(settings.CaptureScreen, L.T("monitor.under.pointer"));
             hover = Check(L.T("open.when.hovering.over.the.ears"), settings.Hover);
+            softwarePanel=Check(L.T("ui.software"),settings.SoftwarePanel);
             animations = Check(L.T("animate.the.cat.and.panel"), settings.Animate);
             startup = Check(L.T("start.when.i.sign.in.to"), settings.StartWithWindows);
             hideFullscreen = Check(L.T("hide.the.notch.over.full.screen"), settings.HideFullscreen);
@@ -174,12 +203,14 @@ namespace Naro
             hoverDelay = Number(settings.HoverDelay, L.T("open.delay"));
             closeDelay = Number(settings.CloseDelay, L.T("close.delay"));
             hideRest=Check(L.T("hide.the.idle.notch"),settings.HideRest || settings.CrownWidget==L.T("hide"));
+            skipQuestions=Check(L.T("ui.fewer"),settings.SkipConfirmations);
             var general = Section(L.T("startup.and.behavior"), startup,
                 Ui.Hint(settings.StartWithWindows && Platform.ReadStartup() != Platform.StartupCommand(Assembly.GetExecutingAssembly().Location)
                     ? L.T("the.startup.path.changed.save.settings")
                     : L.T("naro.starts.in.the.tray.and")),
+                skipQuestions,Ui.Hint(L.T("ui.fewer.hint")),
                 hideRest, Ui.Hint(L.T("move.the.pointer.to.the.center")), hover, Preset(L.T("open.delay.ms"), hoverDelay,"0","100","200","300","500","750","1000","2000","3000"),
-                autoHide, Preset(L.T("collapse.delay.ms"), closeDelay,"150","300","500","700","1000","1500","2000","5000","10000"),
+                autoHide, Preset(L.T("collapse.delay.ms"), closeDelay,"0","150","300","500","700","1000","1500","2000","5000","10000"),
                 Field(L.T("panel.monitor"), display), hideFullscreen,
                 Ui.Hint(L.T("use.the.shortcut.or.tray.menu")));
             crownSize=Number(settings.CrownSize,L.T("notch.size"));
@@ -191,16 +222,24 @@ namespace Naro
             crownShape.SelectedIndex = settings.SmoothCrown ? 1 : 0;
             System.Windows.Automation.AutomationProperties.SetName(crownShape, L.T("notch.shape"));
             motionMs = Number(settings.MotionMs, L.T("animation.duration"));
+            followArtwork = Check(L.T("theme.artwork"), settings.FollowArtwork);
+            spectrumSwitch=Check(L.T("rec.spectrum"),settings.ShowSpectrum);
             var interfaceSection = Section(L.T("appearance"),
+                followArtwork, Ui.Hint(L.T("theme.artwork.hint")), spectrumSwitch,
+                Palette(), ClockPicker(settings.ClockImage),
                 Preset(L.T("panel.scale.65.145"),zoom,"65","75","80","86","90","100","110","125","145"),
                 Preset(L.T("unscaled.width.440.800"), width,"440","480","520","566","600","640","720","800"),
                 Preset(L.T("notch.size.65.175"),crownSize,"65","80","90","100","115","125","150","175"),
                 Field(L.T("notch.shape"), crownShape),
                 Field(L.T("idle.notch"),widget),
-                Palette(),
-                animations, Preset(L.T("panel.animation.ms.120.1200"), motionMs,"120","180","250","360","450","600","900","1200"), idleMotion, followPointer);
+
+                animations, Preset(L.T("panel.animation.ms.120.1200"), motionMs,"120","180","250","360","450","600","900","1200"), idleMotion, followPointer, softwarePanel, Ui.Hint(L.T("ui.software.hint")));
 
             output = Ui.Entry(settings.Output, L.T("recordings.folder"));
+            shotFolder=Ui.Entry(settings.ShotFolder??"",L.T("folders.shots"));
+            videoFolder=Ui.Entry(settings.VideoFolder??"",L.T("video"));
+            recorderFolder=Ui.Entry(settings.RecorderFolder??"",L.T("rec.rec"));
+            dictationFolder=Ui.Entry(settings.DictationFolder??"",L.T("folders.voice"));
             fps = Ui.Entry(settings.Fps.ToString(), L.T("frames.per.second"), 110);
             size = Ui.Entry(settings.VideoWidth.ToString(), L.T("resolution.limit"), 110);
             language = Ui.Entry(settings.OcrLanguage, L.T("ocr.language"), 110);
@@ -214,15 +253,13 @@ namespace Naro
             shotDelay = Number(settings.ShotDelay, L.T("screenshot.delay"));
             format.ItemsSource=new[]{"MP4","MKV","AVI"}; format.SelectedItem=settings.Format;
             quality.ItemsSource=new[]{L.T("compact"),L.T("high"),L.T("maximum")}; quality.SelectedIndex=Math.Max(0,Math.Min(2,settings.Quality));
-            var captureSection = Section(L.T("capture"), saveShots, copyShots, recordCursor, hideRecording,
+            recordPanel=Check(L.T("rec.indicator"),settings.ShowRecordingPanel);
+            var captureSection = Section(L.T("capture"), saveShots, copyShots, recordCursor, hideRecording,recordPanel,Ui.Hint(L.T("rec.indicator.hint")),
                 Ui.Hint(L.T("use.the.recording.shortcut.or.naro")),
                 Preset(L.T("screenshot.delay.s.0.10"), shotDelay,"0","1","2","3","5","10"),
-                Preset(L.T("recordings.folder.blank.uses.videos.naro"), output,new[]{"",Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),Environment.GetFolderPath(Environment.SpecialFolder.MyVideos)}),
-                Ui.Row(Ui.Button(L.T("choose.folder"), () =>
-                {
-                    using (var dialog = new Forms.FolderBrowserDialog { Description = L.T("screenshots.and.recordings.folder"), SelectedPath = output.Text })
-                        if (dialog.ShowDialog() == Forms.DialogResult.OK) output.Text = dialog.SelectedPath;
-                })),
+                Ui.Caption("folder",L.T("folders.title")),Ui.Hint(L.T("folders.hint")),
+                FolderRow("folders.root",output),FolderRow("folders.shots",shotFolder),FolderRow("video",videoFolder),
+                FolderRow("rec.rec",recorderFolder),FolderRow("folders.voice",dictationFolder),
                 Field(L.T("capture.monitor"), capture),
                 Field(L.T("silent.video"), format), Field(L.T("quality"),quality),
                 Ui.Hint(ScreenRecorder.EncoderPath()==null ? L.T("mp4.and.mkv.require.ffmpeg.exe") : "MP4 / MKV · H.264     AVI · MJPEG"),
@@ -237,10 +274,13 @@ namespace Naro
             secret = new PasswordBox { Password = settings.ReadKey(), Margin = new Thickness(0, 0, 6, 6) };
             secret.PasswordChanged+=(s,e)=>keyEdited=true;
             System.Windows.Automation.AutomationProperties.SetName(secret, L.T("dictation.api.key"));
-            var voiceSection = Section(L.T("dictation"), Field(L.T("api.key"), secret),
-                Preset(L.T("https.api.base.url"), api,"https://api.openai.com/v1"), Preset(L.T("model"), model,"gpt-4o-mini-transcribe","gpt-4o-transcribe","whisper-1"),
+            askTranscript=Check(L.T("media.ask"),settings.AskTranscriptOptions);
+            transcriptFormat=new ComboBox{ItemsSource=new[]{L.T("media.auto"),"TXT","SRT","VTT"},SelectedIndex=Math.Max(0,Math.Min(3,settings.TranscriptFormat))};
+            var voiceSection = Section(L.T("dictation"), Field(L.T("dictation.key.optional"), secret),
+                Field(L.T("api.endpoint"), api), Field(L.T("model"), model),
                 Preset(L.T("speech.language.e.g.ru.or"), voiceLanguage,"","ru","en","uk","de","fr","it","es","zh","ja"),
-                Ui.Hint(L.T("audio.is.sent.to.this.address")));
+                askTranscript,Field(L.T("rec.format"),transcriptFormat),Ui.Hint(L.T("media.clip")),
+                SpeechOptions(settings),DictationGuide());
 
             layout = Check(L.T("keyboard.layout.changes"), settings.NotifyLayout);
             geoVpn = Check(L.T("vpn.exit.country.by.ip.via"),settings.GeoVpn);
@@ -249,11 +289,13 @@ namespace Naro
             catSound=Check(L.T("general.notification.sounds"), settings.CatSound);
             sound = Check(L.T("timer.and.reminder.sounds"), settings.NotificationSound);
             quiet = Check(L.T("do.not.disturb"), settings.Quiet);
+            noticeCat = Check(L.T("notice.cat"), settings.NoticeCat);
+            notifyVpn = Check(L.T("notice.vpn"), settings.NotifyVpn);
             noticeSeconds = Number(settings.NoticeSeconds, L.T("notification.duration"));
             downloadAlerts=Check(L.T("new.files.in.downloads"),settings.NotifyDownloads);
             var notificationSection = Section(L.T("notifications"), quiet,
                 Ui.Hint(L.T("do.not.disturb.shows.only.timers")),
-                Preset(L.T("display.duration.s.2.30"), noticeSeconds,"2","3","5","7","10","15","20","30"), layout, devices, power, downloadAlerts, sound, catSound);
+                Preset(L.T("display.duration.s.2.30"), noticeSeconds,"2","3","5","7","10","15","20","30"), noticeCat, notifyVpn, layout, devices, power, downloadAlerts, sound, catSound);
             var sounds=Section(L.T("notification.sounds"),Ui.Hint(L.T("timer.and.reminder.sounds.have.a")));
             for(int index=0;index<tones.Length;index++){
                 var choice=tones[index]=new ComboBox{ItemsSource=Chirp.Names,SelectedIndex=Chirp.Tone(settings,index),MinHeight=30,Width=162};
@@ -278,7 +320,24 @@ namespace Naro
             reminderMinutes = Number(settings.ReminderMinutes, L.T("reminder.time"));
             var workSection = Section(L.T("clipboard.and.shelf"), clipboard, trackImages, trackFiles, closeAfterCopy,
                 Preset(L.T("history.limit.10.100"), limit,"10","20","30","50","75","100"), afterDrag);
-            var toolsSection = Section(L.T("tools"), Preset(L.T("notes.and.editor.text.size.12"), editorSize,"12","13","14","15","16","18","20","22","24"), wrapText,
+            translationDirection=new ComboBox{ItemsSource=new[]{L.T("win.autolang"),"RU → EN","EN → RU"},SelectedIndex=Math.Max(0,Math.Min(2,settings.TranslationDirection))};
+            translationService=new ComboBox{ItemsSource=new[]{"MyMemory · api.mymemory.translated.net","LibreTranslate · 127.0.0.1:5000","Ollama · 127.0.0.1:11434"},SelectedIndex=settings.UseOllama?2:settings.LocalTranslation?1:0};
+            ollama=Ui.Entry(settings.OllamaModel??"qwen3.5:9b",L.T("tr.engine"));
+            var modelRow=Field(L.T("tr.engine"),ollama);
+            var instructions=Ui.Hint(L.T("tr.service"));
+            instructions.TextWrapping=TextWrapping.Wrap;
+            allowTranslation=Check(L.T("win.allow"),settings.AllowMyMemory);
+            allowTranslation.IsEnabled=!settings.LocalTranslation;
+            Action showProvider=()=>{
+                allowTranslation.Visibility=translationService.SelectedIndex==0?Visibility.Visible:Visibility.Collapsed;
+                allowTranslation.IsEnabled=translationService.SelectedIndex==0;
+                modelRow.Visibility=translationService.SelectedIndex==2?Visibility.Visible:Visibility.Collapsed;
+                instructions.Visibility=translationService.SelectedIndex!=0?Visibility.Visible:Visibility.Collapsed;
+            };
+            translationService.SelectionChanged+=(s,e)=>showProvider();
+            showProvider();
+            var toolsSection = Section(L.T("tools"),Field(L.T("win.service"),translationService),allowTranslation,modelRow,instructions,
+                Field(L.T("win.direction"),translationDirection), Preset(L.T("notes.and.editor.text.size.12"), editorSize,"12","13","14","15","16","18","20","22","24"), wrapText,
                 Preset(L.T("default.timer.min"), timerMinutes,"1","3","5","10","15","20","25","30","45","60","90","120"), Preset(L.T("new.reminder.offset.min"), reminderMinutes,"5","10","15","30","60","120","180","720","1440","2880","10080"));
 
             city = Ui.Entry(settings.City, L.T("weather.city"));
@@ -298,13 +357,19 @@ namespace Naro
 
             var hotkeySection = Section(L.T("keyboard.shortcuts"),
                 Ui.Hint(L.T("select.a.field.and.press.a")));
-            string[] names = { L.T("panel"), L.T("area.screenshot.2"), L.T("screen.recording.2"), L.T("dictation"), L.T("text.from.area"), L.T("qr.code"), L.T("clipboard.3"), L.T("shelf"), L.T("search"), L.T("game.ping.area") };
-            int keyIndex = 0;
+            var names = new Dictionary<string, string> {
+                { "panel", L.T("panel") }, { "shot", L.T("area.screenshot.2") }, { "shotFull", L.T("capture.full.shot") },
+                { "video", L.T("screen.recording.2") }, { "videoArea", L.T("capture.area.video") },
+                { "voice", L.T("dictation") }, { "ocr", L.T("text.from.area") }, { "qr", L.T("qr.code") },
+                { "clipboard", L.T("clipboard.3") }, { "shelf", L.T("shelf") }, { "search", L.T("search") },
+                { "gameping", L.T("game.ping.area") },
+                {"color",L.T("win.color")},{"ruler",L.T("win.ruler")},{"top",L.T("win.top")},{"translate",L.T("win.translate")},{"previewFile",L.T("preview.title")}
+            };
             foreach (var item in Settings.DefaultHotkeys())
             {
                 string text;
                 settings.Hotkeys.TryGetValue(item.Key, out text);
-                var entry = Ui.Entry(text, names[keyIndex], 160);
+                var entry = Ui.Entry(text, names[item.Key], 175);
                 entry.IsReadOnly=true;
                 entry.IsReadOnlyCaretVisible=false;
                 entry.ContextMenu=null;
@@ -330,7 +395,7 @@ namespace Naro
                 };
                 var key = item.Key;
                 keys.Add(key, entry);
-                hotkeySection.Children.Add(Field(names[keyIndex++], entry));
+                hotkeySection.Children.Add(Field(names[key], entry));
             }
             hotkeySection.Children.Add(Ui.Row(Ui.Button(L.T("restore.default.shortcuts"), () =>
             {
@@ -343,6 +408,8 @@ namespace Naro
             System.Windows.Automation.AutomationProperties.SetName(interfaceLanguage,L.T("interface.language"));
             general.Children.Insert(1, Field(L.T("interface.language"), interfaceLanguage));
             general.Children.Insert(2, Ui.Hint(L.T("language.restart.hint")));
+            autoUpdate=Check(L.T("up.auto"),!settings.DisableUpdates);
+            general.Children.Add(autoUpdate);
             AddCategory("general", general);
             AddCategory("appearance", interfaceSection);
             AddCategory("capture", captureSection);
@@ -354,6 +421,9 @@ namespace Naro
             AddCategory("tools", toolsSection);
             AddCategory("system", system);
             AddCategory("overlay",HudOptions(settings));
+            AddCategory("about", LicensePage());
+            AddCategory("ext.extensions", ExtensionsPage());
+            AddCategory("lan.title", LanSettings(settings));
             ShowCategory("general");
             idleMotion.IsEnabled = followPointer.IsEnabled = animations.IsChecked == true;
             animations.Click += (s, e) => idleMotion.IsEnabled = followPointer.IsEnabled = animations.IsChecked == true;
@@ -371,13 +441,17 @@ namespace Naro
         {
             groups.Add(name, section);
             var button = Ui.Button(L.T(name), () => ShowCategory(name));
-            string[] glyphs={"\uE713","\uE790","\uE722","\uE720","\uE765","\uEA8F","\uE767","\uE8C8","\uE90F","\uE770","\uE9D9"};
-            var icon=Ui.Icon(glyphs[categories.Children.Count],"Muted",14);
-            icon.Margin=new Thickness(0,0,9,0);
-            button.Content=Ui.Row(icon,Ui.Text(L.T(name),12));
+            string[] glyphs={"settings","color","shot","voice","keyboard","bell","volume","clipboard","work","system","chart","notes","download","network"};
+            var icon=Surface.Glyph(glyphs[categories.Children.Count],"Muted",17);
+            icon.Margin=new Thickness(5,0,12,0);
+            button.Padding=new Thickness(6,3,5,3);
+            var label=Ui.Text(L.T(name),13);
+            label.VerticalAlignment=VerticalAlignment.Center;
+            button.Content=new StackPanel { Orientation=Orientation.Horizontal, Children={icon,label} };
             button.Tag=name;
             button.HorizontalContentAlignment = HorizontalAlignment.Left;
-            button.MinHeight = 34;
+            button.MinHeight = 32;
+            button.Margin = new Thickness(0,0,0,2);
             categories.Children.Add(button);
         }
 
@@ -387,8 +461,10 @@ namespace Naro
             foreach (Button button in categories.Children)
             {
                 bool active = (string)button.Tag == name;
-                foreach(TextBlock text in ((Panel)button.Content).Children)
-                    text.SetResourceReference(TextBlock.ForegroundProperty,active?"Accent":"Muted");
+                if (active && button.IsLoaded) button.BringIntoView();
+                var text=(TextBlock)((Panel)button.Content).Children[1];
+                text.FontWeight=active?FontWeights.SemiBold:FontWeights.Normal;
+                text.SetResourceReference(TextBlock.ForegroundProperty,active?"Ink":"Muted");
                 button.SetResourceReference(Control.ForegroundProperty, active ? "Accent" : "Muted");
                 button.SetResourceReference(Control.BackgroundProperty, active ? "AccentSurface" : "Background");
                 button.BorderBrush = Brushes.Transparent;
@@ -404,11 +480,33 @@ namespace Naro
 
         private static StackPanel Section(string title, params UIElement[] fields)
         {
-            var stack = Ui.Stack(Ui.Heading(title, 18));
+            var heading=Ui.Text(title,19,"Ink",true);
+            heading.Margin=new Thickness(0,0,0,12);
+            var stack = Ui.Stack(heading);
             stack.Margin = new Thickness(14, 14, 14, 16);
             stack.Background = Brushes.Transparent;
             foreach (UIElement field in fields) stack.Children.Add(field);
             return stack;
+        }
+
+        private Panel FolderRow(string title,TextBox field)
+        {
+            var choose=Ui.Button("…",()=>{
+                using(var dialog=new Forms.FolderBrowserDialog{Description=L.T(title),
+                    SelectedPath=Directory.Exists(field.Text)?field.Text:Store.MediaFolder(new Settings{Output=output.Text})})
+                    if(dialog.ShowDialog()==Forms.DialogResult.OK)field.Text=dialog.SelectedPath;
+            });
+            choose.ToolTip=L.T("choose.folder");
+            var reset=Ui.Button("×",()=>field.Clear());
+            reset.ToolTip=L.T("folders.reset");
+            foreach(var button in new[]{reset,choose}){
+                button.Width=32;button.Padding=new Thickness(0);
+                button.Margin=new Thickness(5,0,0,6);
+                System.Windows.Automation.AutomationProperties.SetName(button,L.T(title)+" · "+button.ToolTip);
+                DockPanel.SetDock(button,Dock.Right);
+            }
+            field.Tag=field==output?Store.MediaFolder(new Settings()):L.T("folders.root");
+            return Field(L.T(title),new DockPanel{Children={reset,choose,field}});
         }
 
         private static Panel Field(string title, UIElement field)
@@ -483,11 +581,25 @@ namespace Naro
         {
             try
             {
-                string color = accent.Text.Trim();
-                if (!System.Text.RegularExpressions.Regex.IsMatch(color, @"^#[0-9a-fA-F]{6}$"))
+                if(localSpeech.IsChecked==true && (!current.LocalSpeech || current.LocalModel!=(string)localModel.SelectedItem) && !new EnginePackage((string)localModel.SelectedItem).Ready) {
+                    ShowCategory("dictation");throw new IOException(L.T("ext.absent"));
+                }
+                if(localSpeech.IsChecked==true && (string)localModel.SelectedItem=="TinyASR"){
+                    try{TinySpeech.Language(voiceLanguage.Text);}
+                    catch(ArgumentException){ShowCategory("dictation");Locate(voiceLanguage);throw;}
+                }
+                string color = AccentHex();
+                if (color==null)
                     { Locate(accent); throw new ArgumentException(L.T("enter.the.accent.color.as.rrggbb")); }
-                if (!string.IsNullOrWhiteSpace(output.Text) && !Path.IsPathRooted(output.Text.Trim()))
-                    { Locate(output); throw new ArgumentException(L.T("enter.the.full.path.to.the.2")); }
+                foreach(var field in new[]{output,shotFolder,videoFolder,recorderFolder,dictationFolder}){
+                    string path=field.Text.Trim();
+                    if(path=="")continue;
+                    try{
+                        if(!System.Text.RegularExpressions.Regex.IsMatch(path,@"^(?:[a-zA-Z]:[\\/]|\\\\[^\\]+\\[^\\]+)") ||
+                            path.IndexOfAny(new[]{'*','?'})>=0 || File.Exists(path))throw new ArgumentException();
+                        field.Text=Path.GetFullPath(path);
+                    }catch(Exception){Locate(field);throw new ArgumentException(L.T("enter.the.full.path.to.the.2"));}
+                }
                 if (Uri.CheckHostName(ping.Text.Trim()) == UriHostNameType.Unknown)
                     { Locate(ping); throw new ArgumentException(L.T("enter.a.hostname.or.ip.address")); }
                 try { NetworkServices.TranscriptionUri(api.Text.Trim()); }
@@ -517,14 +629,24 @@ namespace Naro
                     ShowCategory("capture");
                     throw new ArgumentException(L.T("choose.whether.to.copy.screenshots.save"));
                 }
+                if(lanPin.Password.Length!=0 && !System.Text.RegularExpressions.Regex.IsMatch(lanPin.Password,"^[0-9]{6}$"))
+                    throw new ArgumentException(L.T("lan.recpin"));
                 var next = new Settings
                 {
+                    ShowRecordingPanel=recordPanel.IsChecked==true,ShowSpectrum=spectrumSwitch.IsChecked==true,
+                    SkipConfirmations=skipQuestions.IsChecked==true,AskTranscriptOptions=askTranscript.IsChecked==true,
+                    TranscriptFormat=transcriptFormat.SelectedIndex,TranslationDirection=translationDirection.SelectedIndex,
+                    LocalTranslation=translationService.SelectedIndex!=0,UseOllama=translationService.SelectedIndex==2,OllamaModel=ollama.Text.Trim(),AllowMyMemory=allowTranslation.IsChecked==true,
+                    RecordAudio=current.RecordAudio,SoundSource=current.SoundSource,SoundInput=current.SoundInput,SoundOutput=current.SoundOutput,
+                    LocalSpeech=localSpeech.IsChecked==true,LocalModel=(string)localModel.SelectedItem,
+                    LanMode=lanMode.SelectedIndex,LanPin=lanPin.Password,
                     CrownSize=Range(crownSize,65,175,L.T("notch")), Zoom=Range(zoom,65,145,L.T("scale")),
                     InterfaceLanguage = L.Normalize(interfaceLanguage.SelectedValue as string),
                     SmoothCrown = crownShape.SelectedIndex == 1,
                     CrownWidget=widget.SelectedValue as string, MotionMs = Range(motionMs,120,1200,L.T("animation")),
                     HoverDelay = Range(hoverDelay, 0, 3000, L.T("open")),
-                    CloseDelay = Range(closeDelay, 150, 10000, L.T("collapse")),
+                    CloseDelay = Range(closeDelay, 0, 10000, L.T("collapse")),
+                    NoticeCat = noticeCat.IsChecked == true, NotifyVpn = notifyVpn.IsChecked == true,
                     NoticeSeconds = Range(noticeSeconds, 2, 30, L.T("notifications")),
                     ShotDelay = Range(shotDelay, 0, 10, L.T("screenshot.delay")),
                     TimerMinutes = Range(timerMinutes, 1, 1440, L.T("timer")),
@@ -538,25 +660,31 @@ namespace Naro
                     SaveShots = saveShots.IsChecked == true, CopyShots = copyShots.IsChecked == true,
                     RecordCursor = recordCursor.IsChecked == true, 
                     WrapText = wrapText.IsChecked == true,
-                    Accent = color, Width = Range(width, 440, 800, L.T("panel.width")),
+                    FollowArtwork = followArtwork.IsChecked == true, ClockImage=clockImage, Accent = color, Width = Range(width, 440, 800, L.T("panel.width")),
                     PanelScreen = ((ScreenChoice)display.SelectedItem).Name, CaptureScreen = ((ScreenChoice)capture.SelectedItem).Name,
-                    HideRest=hideRest.IsChecked==true, Hover = hover.IsChecked == true, Animate = animations.IsChecked == true, StartWithWindows = startup.IsChecked == true,
+                    HideRest=hideRest.IsChecked==true, Hover = hover.IsChecked == true, Animate = animations.IsChecked == true, SoftwarePanel=softwarePanel.IsChecked==true, StartWithWindows = startup.IsChecked == true,
                     Clipboard = clipboard.IsChecked == true, HistoryLimit = Range(limit, 10, 100, L.T("history.limit")),
-                    NotifyDownloads=downloadAlerts.IsChecked==true, NotifyLayout = layout.IsChecked == true, Tones=tones.Select(t=>t.SelectedIndex).ToArray(), GeoVpn=geoVpn.IsChecked==true,
+                    NotifyDownloads=downloadAlerts.IsChecked==true, DisableUpdates=autoUpdate.IsChecked!=true, NotifyLayout = layout.IsChecked == true, Tones=tones.Select(t=>t.SelectedIndex).ToArray(), GeoVpn=geoVpn.IsChecked==true,
                     NotifyDevice = devices.IsChecked == true, NotifyPower = power.IsChecked == true, CatSound=catSound.IsChecked==true, NotificationSound = sound.IsChecked == true,
                     Telemetry = telemetry.IsChecked == true, RemoveAfterDrag = afterDrag.IsChecked == true, City = city.Text.Trim(),
                     VpnClient = vpnClient.SelectedValue as string, Vpn = vpn.Text.Trim(), PingHost = ping.Text.Trim(), Output = output.Text.Trim(),
+                    ShotFolder=shotFolder.Text.Trim(),VideoFolder=videoFolder.Text.Trim(),RecorderFolder=recorderFolder.Text.Trim(),DictationFolder=dictationFolder.Text.Trim(),
                     Format=format.SelectedItem as string, Quality=quality.SelectedIndex,
                     Fps = Range(fps, 5, 60, L.T("frames.per.second")), VideoWidth = Range(size, 480, 3840, L.T("video.long.edge")),
                     OcrLanguage = language.Text.Trim(), VoiceLanguage = voiceLanguage.Text.Trim().ToLowerInvariant(),
                     VoiceModel = model.Text.Trim(), ApiBase = api.Text.Trim(), Hotkeys = map
                 };
-                if(!keyEdited && !string.IsNullOrEmpty(secret.Password) && secret.Password==current.ReadKey() &&
+                if (NetworkServices.TranscriptionUri(next.ApiBase).IsLoopback)
+                {
+                    if (keyEdited) next.SetKey(secret.Password);
+                    else next.ProtectedKey = current.ProtectedKey;
+                }
+                else if(!keyEdited && !string.IsNullOrEmpty(secret.Password) && secret.Password==current.ReadKey() &&
                    !SameService(current.ApiBase,next.ApiBase)){
                     ShowCategory("dictation");secret.Clear();secret.Focus();
                     throw new ArgumentException(L.T("the.service.address.changed.enter.a"));
                 }
-                if (secret.Password == current.ReadKey()) next.ProtectedKey = current.ProtectedKey;
+                else if (secret.Password == current.ReadKey()) next.ProtectedKey = current.ProtectedKey;
                 else next.SetKey(secret.Password);
                 SaveHud(next);
                 TryApply(next);

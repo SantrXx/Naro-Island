@@ -5,7 +5,7 @@ if (!$Archive) { $Archive = Join-Path $root 'release/Naro-win10-x64.zip' }
 $work = Join-Path $root ("build/verify-" + [guid]::NewGuid().ToString('N'))
 Expand-Archive -LiteralPath $Archive -DestinationPath $work
 $projectDocs = 'README.md','README.en.md','LICENSE.txt','THIRD_PARTY_NOTICES.md'
-$files = @('NaroMeter.exe','PresentMon.exe','PresentMon.LICENSE','PresentMon.NOTICES','Naro.exe','NAudio.dll','NAudio.LICENSE','zxing.dll','ZXing.LICENSE') + $projectDocs
+$files = @('NaroSpeech.exe','TinyASR.LICENSE','Silero.LICENSE','RustStd.NOTICES','NaroImage.exe','UnitsNet.dll','UnitsNet.LICENSE','FuzzySharp.dll','FuzzySharp.LICENSE','NaroMeter.exe','PresentMon.exe','PresentMon.LICENSE','PresentMon.NOTICES','Naro.exe','NAudio.Core.dll','NAudio.Wasapi.dll','NAudio.LICENSE','zxing.dll','ZXing.LICENSE') + $projectDocs
 if (Compare-Object $files (Get-ChildItem -LiteralPath $work -Name -Force)) { throw 'Unexpected release contents' }
 foreach ($file in $files) {
     $src = if ($file -in $projectDocs) { Join-Path $root $file } else { Join-Path $root "build/$file" }
@@ -39,13 +39,13 @@ $meter = Start-Process -FilePath (Join-Path $work 'NaroMeter.exe') -ArgumentList
 if ($meter.ExitCode -ne 0) { throw 'FPS aggregation test failed' }
 $test = Join-Path $work 'checks'
 $exe = Join-Path $work 'Naro.exe'
-foreach ($name in 'Naro.exe','NaroMeter.exe') {
+foreach ($name in 'Naro.exe','NaroMeter.exe','NaroImage.exe') {
     $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $work $name))
-    if ($version.FileVersion -ne '1.0.0.0' -or $version.ProductVersion -ne '1.0') { throw "Unexpected version in $name" }
+    if ($version.FileVersion -ne '1.2.0.0' -or $version.ProductVersion -ne '1.2') { throw "Unexpected version in $name" }
 }
-Write-Output 'PASS Naro and FPS meter version 1.0'
+Write-Output 'PASS Naro, image worker and FPS meter version 1.2'
 $app = Start-Process -FilePath $exe -WorkingDirectory $work -ArgumentList @('--self-test', ('"' + $test + '"')) -WindowStyle Hidden -PassThru
-if (!$app.WaitForExit(100000)) { throw "Test timed out in $work" }
+if (!$app.WaitForExit(180000)) { throw "Test timed out in $work" }
 $log = Join-Path $test 'checks.txt'
 $report = Get-Content -LiteralPath $log -Encoding UTF8
 Write-Output $test
@@ -58,6 +58,12 @@ foreach ($language in 'ru','en') {
     if (!$probe.WaitForExit(15000) -or $probe.ExitCode -ne 0) { throw "Unpacked app failed to load $language after restart" }
     Write-Output "PASS language after process restart: $language"
 }
+$lan = Join-Path $work 'lan'
+$listener = Start-Process -FilePath $exe -WorkingDirectory $work -ArgumentList @('--test-lan', ('"' + $lan + '"')) -WindowStyle Hidden -PassThru
+if (!$listener.WaitForExit(45000) -or $listener.ExitCode -ne 0) { throw "LocalSend loopback test failed in $lan" }
+$lines = Get-ChildItem -LiteralPath $lan -Recurse -Filter lan.txt | Get-Content -Encoding UTF8
+if (@($lines -match '^PASS ').Count -lt 19) { throw 'Incomplete LAN test' }
+Write-Output ("PASS LocalSend loopback and validation " + @($lines -match '^PASS ').Count)
 $parseErrors = $null
 $tokens = $null
 [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $test 'pause-check.txt'),[ref]$tokens,[ref]$parseErrors)

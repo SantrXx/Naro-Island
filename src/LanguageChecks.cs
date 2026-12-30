@@ -104,7 +104,9 @@ namespace Naro
             AdvanceNotices(DateTime.Now);UpdateLayout();
             SelfTest.Assert(activeNotice.Alarm && noticeTitle.Text == (english ? "Timer" : "Таймер"), "Localized alarm " + expected, report);
             if (english) WriteUi(Path.Combine(directory, "en-notification.png"), maxHeight: 145);
-            DismissNotice();AdvanceNotices(DateTime.Now);
+            noticeAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            AdvanceNotices(DateTime.Now);
+            SelfTest.Assert(currentPage=="work" && workPage=="time","Notification opens timer "+expected,report);
             if (english)
             {
                 await SelfTest.CheckScreen(directory, report, this, true);
@@ -127,6 +129,11 @@ namespace Naro
                         language.Items.Cast<SettingOption>().Select(v => v.Label).SequenceEqual(new[] { "Русский", "English" }),
                         "Language options retain native names " + expected, report);
                     if (english) WriteUi(Path.Combine(directory, "en-settings.png"), (FrameworkElement)dialog.Content);
+                    foreach(string section in new[]{"capture","dictation","tools","appearance"}){
+                        dialog.ShowCategory(section);dialog.UpdateLayout();
+                        WriteUi(Path.Combine(directory,expected+"-settings-"+section+".png"),(FrameworkElement)dialog.Content);
+                    }
+                    dialog.ShowCategory("general");dialog.UpdateLayout();
                     language.SelectedValue = next;
                     FindUi<Button>(dialog, L.T("save.settings")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     if (!outcome.Task.IsCompleted) throw new InvalidOperationException("Language choice could not be saved");

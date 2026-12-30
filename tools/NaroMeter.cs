@@ -9,9 +9,9 @@ using System.Security.Cryptography;
 using System.Threading;
 
 [assembly:System.Reflection.AssemblyTitle("Naro · FPS")]
-[assembly:System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly:System.Reflection.AssemblyFileVersion("1.0.0.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("1.0")]
+[assembly:System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly:System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("1.2")]
 internal static class NaroMeter {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint id);

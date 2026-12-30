@@ -25,6 +25,66 @@ namespace Naro {
             store.Write("ping-test.json",settings);
             check(store.Read<Settings>("ping-test.json").PingZones["sample"].Map(screen)==part,"Game ping area persists");
             settings.PingZones.Clear();
+            var savedColor=settings.Accent;
+            var oldIcon=trayIcon;
+            settings.Accent="#84E7E1";SetAccent();Render();UpdateLayout();
+            var captionBrushes = new[] { "shot", "video", "power", "bt", "time", "clipboard", "ocr" }
+                .SelectMany(key => ((Canvas)((Viewbox)Ui.Caption(key, key).Children[0]).Child)
+                    .Children.OfType<System.Windows.Shapes.Path>())
+                .Select(path => (SolidColorBrush)(path.Fill ?? path.Stroke)).ToArray();
+            var initialTone = captionBrushes[0].Color;
+            check(captionBrushes.All(brush => brush == Ui.Brush("KeyInk")),
+                "Capture, workspace and system captions share the Naro action icon color");
+            check(tray.Icon!=oldIcon && ((SolidColorBrush)Ui.Brush("KeyInk")).Color.G>((SolidColorBrush)Ui.Brush("KeyInk")).Color.R,
+                "Accent refreshes tray and Overview");
+            settings.Accent="#2748AF";SetAccent();Render();UpdateLayout();
+            check(captionBrushes.All(brush => brush.Color != initialTone && brush.Color.B > brush.Color.R),
+                "Existing caption icons follow a new Naro accent");
+            check(((SolidColorBrush)Ui.Brush("Accent")).Color==Color.FromRgb(39,72,175) && ((SolidColorBrush)Ui.Brush("OnAccent")).Color==Colors.White,
+                "Preserve exact dark HEX with separate contrast for foreground");
+            check(ColorField.Hsv(0,1,1)==Colors.Red && ColorField.Hsv(120,1,1)==Colors.Lime && ColorField.Hsv(240,1,1)==Colors.Blue
+                && ColorField.Hsv(360,0,1)==Colors.White && ColorField.Hsv(0,0,0)==Colors.Black,"HSV field primaries and extremes");
+            check(Platform.LikedLabel("Нравится",8)==true && Platform.LikedLabel("Нравится",0)==false &&
+                  Platform.LikedLabel("Не нравится",0)==null && Platform.LikedLabel("Remove from Liked Songs",0)==true &&
+                  Platform.LikedLabel("Save to Liked Songs",0)==false,"Music labels, toggle state and dislike exclusion");
+            var picture=store.FileAt("sample-background.png");
+            using(var canvas=new System.Drawing.Bitmap(80,40)){
+                using(var graphics=System.Drawing.Graphics.FromImage(canvas)){
+                    graphics.Clear(System.Drawing.Color.OrangeRed);
+                    graphics.FillRectangle(System.Drawing.Brushes.Blue,60,0,20,40);
+                }
+                var section=ReadPhoto(EncodeCrop(canvas,.75,0,.25,1,240));
+                var testTone=ArtworkColor((System.Windows.Media.Imaging.BitmapSource)((ImageBrush)section).ImageSource);
+                check(testTone.Value.B>testTone.Value.R,"Clock crop samples only the selected source region");
+                canvas.Save(picture,System.Drawing.Imaging.ImageFormat.Png);
+            }
+            var storedImage=PreparePhoto(picture);
+            var custom=ReadPhoto(storedImage) as ImageBrush;
+            var sample=ArtworkColor((System.Windows.Media.Imaging.BitmapSource)custom.ImageSource);
+            check(sample.Value.R>sample.Value.B && ReadPhoto("invalid")==null,
+                "Clock photo roundtrip, invalid photo fallback and album tint independent of theme");
+            var manualBrush = (SolidColorBrush)Ui.Brush("Accent");
+            var playingBefore = isPlaying;
+            var previousColor = albumColor;
+            settings.FollowArtwork = true;
+            isPlaying = true;
+            albumColor = sample;
+            SyncArtworkTheme();
+            check(captionBrushes.All(brush => brush.Color.R > brush.Color.B),
+                "Existing caption icons follow the track artwork");
+            check(manualBrush.Color == VisibleAccent(sample.Value) && settings.Accent == "#2748AF",
+                "Album accent updates existing views and preserves the manual HEX");
+            isPlaying = false;
+            SyncArtworkTheme();
+            check(manualBrush.Color == Color.FromRgb(39,72,175),"Pause restores manual color");
+            isPlaying = true;
+            albumColor = null;
+            SyncArtworkTheme();
+            check(manualBrush.Color == Color.FromRgb(39,72,175),"Missing artwork uses manual color");
+            settings.FollowArtwork = false;
+            albumColor = previousColor;
+            isPlaying = playingBefore;
+            settings.Accent=savedColor;SetAccent();Render();UpdateLayout();
             check(hudKey.IsVisible && speakerKey.IsVisible && micKey.IsVisible,"Overview buttons");
             check(BatteryValue(Forms.BatteryChargeStatus.NoSystemBattery,1)==-1 && BatteryValue(Forms.BatteryChargeStatus.Unknown,0)==-1 &&
                 BatteryValue(Forms.BatteryChargeStatus.High,.79f)==79 && BatteryValue(Forms.BatteryChargeStatus.Charging,0)==0,"Battery missing, unknown, charged and empty");
@@ -48,6 +108,10 @@ namespace Naro {
             settings.Width=440;Reposition();UpdateLayout();WriteUi(Path.Combine(directory,"switches-small.png"));
             settings.Width=originalWidth;Reposition();
             bluetooth=BluetoothState.Off;SetVpnState(false,"","VPN");RefreshLabels();
+            check(vpnBadge.Visibility==Visibility.Collapsed,"Hide VPN badge with no running client or tunnel");
+            vpnClientRunning=true;UpdateVpnVisibility();
+            check(vpnBadge.IsVisible && !mode.IsVisible,"Running VPN client replaces idle status without moving header buttons");
+            vpnClientRunning=false;UpdateVpnVisibility();
             check((string)vpnSwitch.Content=="Включить VPN" && (string)radioSwitch.Content=="Включить Bluetooth","Disconnected switch labels");
             bluetooth=oldBt;SetVpnState(oldUp,oldKey,oldVpn);
             foreach(int period in new[]{1,60,1440,10080}){
@@ -85,6 +149,8 @@ namespace Naro {
             ToggleFinder();queryBox.Text="2490*0,85";UpdateLayout();
             WriteUi(Path.Combine(directory,"calculator.png"),backdrop:Brushes.WhiteSmoke,maxHeight:210);
             enter();check(!finding && copy=="2116,5","Enter copies calculator result to isolated sink");
+            ToggleFinder();queryBox.Text="36мс в кмч";enter();
+            check(!finding && copy=="129,6 км/ч","Finder copies compact speed notation");
             ToggleFinder();queryBox.Text="/таймер 25 мин";enter();
             check(!finding && Math.Abs((data.TimerDueUtc-DateTime.UtcNow.Ticks)/(double)TimeSpan.TicksPerSecond-1500)<2,"Enter starts 25 minute timer");
             data.TimerDueUtc=0;timerInput=null;Changed();SaveWorkspace();
@@ -101,6 +167,13 @@ namespace Naro {
             UpdateLayout();WriteUi(Path.Combine(directory,"app-search.png"),backdrop:Brushes.WhiteSmoke,maxHeight:300);
             CloseFinder(false);pendingNotices.Clear();
             if(activeNotice!=null){DismissNotice();AdvanceNotices(DateTime.Now);}
+            Collapse(false);
+            const string reminder="Забрать заказ из мастерской и позвонить Алексею перед встречей";
+            EnqueueNotice("reminder",reminder);AdvanceNotices(DateTime.Now);UpdateLayout();
+            check(noticeBadge.IsVisible && noticeBadge.ActualWidth==36 && noticeText.ActualHeight>16 &&
+                  noticeText.ActualHeight<=32 && (string)noticeText.ToolTip==reminder,"Reminder icon and two-line notification with full tooltip");
+            WriteUi(Path.Combine(directory,"reminder.png"),backdrop:Brushes.WhiteSmoke,maxHeight:145);
+            DismissNotice();AdvanceNotices(DateTime.Now);
             var qr=new ZXing.BarcodeWriter{Format=ZXing.BarcodeFormat.QR_CODE,Options=new ZXing.Common.EncodingOptions{Width=280,Height=280,Margin=3}};
             using(var bitmap=qr.Write("Naro QR 123"))captureImage=Capture.ImageFrom(bitmap);
             Tell("Скриншот","В буфере",true);AdvanceNotices(DateTime.Now);UpdateLayout();
@@ -112,6 +185,8 @@ namespace Naro {
             press(2);for(int i=0;i<100 && shotBusy;i++)await Task.Delay(50);
             var file=data.Shelf.First();
             check(File.Exists(shelf.PathOf(file)) && !shotShelf.IsEnabled,"Screenshot to shelf, duplicate action disabled");
+            check(file.Name.EndsWith(".png") && file.Name.Contains(DateTime.Today.ToString("yyyy-MM-dd")),
+                "Clipboard screenshots use readable date and time on the shelf");
             DismissNotice();AdvanceNotices(DateTime.Now);
             var png=store.FileAt("ocr.png");
             using(var bmp=new System.Drawing.Bitmap(720,100))
@@ -123,7 +198,7 @@ namespace Naro {
             }
             int width=settings.Width;settings.Width=440;Reposition();
             Expand(false);Tell("Скриншот","Файл",true,png);AdvanceNotices(DateTime.Now);UpdateLayout();
-            check(revealFile.IsVisible && shotShelf.IsVisible && noticeTitle.ActualWidth>40,"Saved screenshot controls on narrow panel");
+            check(!noticeBadge.IsVisible && revealFile.IsVisible && shotShelf.IsVisible && noticeTitle.ActualWidth>40,"Saved screenshot controls on narrow panel");
             WriteUi(Path.Combine(directory,"shot-small.png"),backdrop:Brushes.WhiteSmoke,maxHeight:120);
             if(Capture.OcrLanguages().Length>0){
                 press(0);for(int i=0;i<160 && shotBusy;i++)await Task.Delay(50);

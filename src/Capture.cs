@@ -15,6 +15,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
 using Windows.Globalization;
 using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
@@ -212,11 +213,13 @@ namespace Naro
         private readonly Canvas canvas;
         private readonly System.Windows.Shapes.Rectangle outline;
         private readonly TextBlock dimensions;
+        private readonly Border hint;
+        private readonly RectangleGeometry cutout = new RectangleGeometry();
         private Point origin;
         private bool dragging;
         public Rectangle Selected { get; private set; }
 
-        public AreaPicker(Bitmap snapshot, Rectangle screen, string title)
+        public AreaPicker(Bitmap snapshot, Rectangle screen, string title, bool animate, Rectangle previous = default(Rectangle))
         {
             this.snapshot = snapshot;
             this.screen = screen;
@@ -231,22 +234,29 @@ namespace Naro
             var grid = new Grid { Background = Brushes.Black, ClipToBounds = true };
             var picture = new Image { Source = Capture.ImageFrom(snapshot), Stretch = Stretch.Fill };
             grid.Children.Add(picture);
-            canvas = new Canvas { Background = new SolidColorBrush(Color.FromArgb(42, 0, 0, 0)) };
+            var shade = new RectangleGeometry();
+            var mask = new GeometryGroup { FillRule = FillRule.EvenOdd, Children = { shade, cutout } };
+            grid.Children.Add(new System.Windows.Shapes.Path { Data = mask, Fill = new SolidColorBrush(Color.FromArgb(104, 0, 0, 0)),
+                IsHitTestVisible = false });
+            canvas = new Canvas { Background = Brushes.Transparent };
+            canvas.SizeChanged += (s,e) => shade.Rect = new Rect(canvas.RenderSize);
             grid.Children.Add(canvas);
             outline = new System.Windows.Shapes.Rectangle
             {
-                Stroke = new SolidColorBrush(Color.FromRgb(201, 188, 255)), StrokeThickness = 2,
-                Fill = new SolidColorBrush(Color.FromArgb(40, 186, 170, 255)), Visibility = Visibility.Collapsed, IsHitTestVisible = false
+                Stroke = Ui.Brush("AccentInk"), StrokeThickness = 2,
+                Visibility = Visibility.Collapsed, IsHitTestVisible = false
             };
             dimensions = new TextBlock { Foreground = Brushes.White, Background = Brushes.Black, Padding = new Thickness(7, 3, 7, 3), IsHitTestVisible = false };
             canvas.Children.Add(outline);
             canvas.Children.Add(dimensions);
-            var hint = new Border
+            bool canRepeat = previous.Width >= 5 && previous.Height >= 5 && screen.Contains(previous);
+            hint = new Border
             {
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 20, 0, 0), Background = new SolidColorBrush(Color.FromRgb(20, 18, 30)),
+                Margin = new Thickness(14, 20, 14, 0), Background = Ui.Brush("Card"),
+                BorderThickness = new Thickness(1), BorderBrush = Ui.Brush("AccentEdge"),
                 CornerRadius = new CornerRadius(14), Padding = new Thickness(18, 10, 18, 10), IsHitTestVisible = false,
-                Child = new TextBlock { Text = title + L.T("drag.to.select.an.area.esc"), Foreground = Brushes.White, FontSize = 14 }
+                Child = Ui.Text(title + L.T("capture.picker.help") + (canRepeat ? L.T("capture.picker.repeat") : ""), 14)
             };
             grid.Children.Add(hint);
             Content = grid;
@@ -259,8 +269,25 @@ namespace Naro
             {
                 Platform.SetWindowPos(new WindowInteropHelper(this).Handle, new IntPtr(-1), screen.X, screen.Y, screen.Width, screen.Height, 0);
                 Activate();
+                if (animate)
+                {
+                    var offset = new TranslateTransform();
+                    hint.RenderTransform = offset;
+                    offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-9, 0, TimeSpan.FromMilliseconds(180))
+                        { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
+                    hint.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)) { FillBehavior = FillBehavior.Stop });
+                }
             };
-            KeyDown += (s, e) => { if (e.Key == Key.Escape) DialogResult = false; };
+            KeyDown += (s, e) =>
+            {
+                if (e.Key == Key.Escape) DialogResult = false;
+                if (e.Key == Key.Space && !e.IsRepeat && canRepeat && !dragging && Keyboard.Modifiers == ModifierKeys.None)
+                {
+                    Selected = new Rectangle(previous.X - screen.X, previous.Y - screen.Y, previous.Width, previous.Height);
+                    DialogResult = true;
+                }
+            };
+            MouseRightButtonDown += (s,e) => DialogResult = false;
             canvas.MouseLeftButtonDown += Start;
             canvas.MouseMove += Move;
             canvas.MouseLeftButtonUp += End;
@@ -270,6 +297,7 @@ namespace Naro
         {
             origin = e.GetPosition(canvas);
             dragging = true;
+            hint.Visibility = Visibility.Hidden;
             canvas.CaptureMouse();
             outline.Visibility = Visibility.Visible;
             Move(sender, e);
@@ -277,15 +305,28 @@ namespace Naro
 
         private Rect Selection(Point current)
         {
-            current.X = Math.Max(0, Math.Min(canvas.ActualWidth, current.X));
-            current.Y = Math.Max(0, Math.Min(canvas.ActualHeight, current.Y));
-            return new Rect(origin, current);
+            return Constrain(origin, current, canvas.RenderSize, Keyboard.Modifiers == ModifierKeys.Shift);
+        }
+
+        internal static Rect Constrain(Point start, Point current, System.Windows.Size bounds, bool square)
+        {
+            current.X = Math.Max(0, Math.Min(bounds.Width, current.X));
+            current.Y = Math.Max(0, Math.Min(bounds.Height, current.Y));
+            if (square)
+            {
+                double dx = current.X - start.X, dy = current.Y - start.Y;
+                double limit = Math.Min(dx < 0 ? start.X : bounds.Width - start.X, dy < 0 ? start.Y : bounds.Height - start.Y);
+                double side = Math.Min(limit, Math.Max(Math.Abs(dx), Math.Abs(dy)));
+                current = new Point(start.X + (dx < 0 ? -side : side), start.Y + (dy < 0 ? -side : side));
+            }
+            return new Rect(start, current);
         }
 
         private void Move(object sender, MouseEventArgs e)
         {
             if (!dragging) return;
             Rect rect = Selection(e.GetPosition(canvas));
+            cutout.Rect = rect;
             outline.Width = rect.Width;
             outline.Height = rect.Height;
             Canvas.SetLeft(outline, rect.X);
@@ -293,7 +334,7 @@ namespace Naro
             Rectangle pixels = ToPixels(rect);
             dimensions.Text = pixels.Width + " × " + pixels.Height;
             Canvas.SetLeft(dimensions, Math.Max(0, Math.Min(canvas.ActualWidth - 105, rect.X)));
-            Canvas.SetTop(dimensions, Math.Max(0, rect.Y - 25));
+            Canvas.SetTop(dimensions, rect.Y >= 28 ? rect.Y - 26 : Math.Min(canvas.ActualHeight - 26, rect.Bottom + 3));
         }
 
         private Rectangle ToPixels(Rect rect)
@@ -312,6 +353,8 @@ namespace Naro
             Selected = ToPixels(Selection(e.GetPosition(canvas)));
             if (Selected.Width >= 5 && Selected.Height >= 5) DialogResult = true;
             outline.Visibility = Visibility.Collapsed;
+            cutout.Rect = Rect.Empty;
+            hint.Visibility = Visibility.Visible;
             dimensions.Text = "";
         }
 
@@ -387,19 +430,47 @@ namespace Naro
         public readonly Task<string> Completion;
         public readonly Stopwatch Clock = Stopwatch.StartNew();
 
-        internal static string EncoderPath()
+        internal static string EncoderPath() { return MediaExtension.Shared.Binary("ffmpeg") ?? ExternalEncoder(); }
+
+        internal static string ExternalEncoder()
         {
             string programs=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            return new[]{Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ffmpeg.exe"),
+            return new[]{Path.Combine(Path.GetDirectoryName(typeof(ScreenRecorder).Assembly.Location),"ffmpeg.exe"),
                 Path.Combine(programs,"ShareX","ffmpeg.exe"), Path.Combine(programs,"Krita (x64)","bin","ffmpeg.exe")}.FirstOrDefault(File.Exists);
         }
 
-        public ScreenRecorder(Rectangle area, string path, int fps, int maxWidth, bool cursor = true, int level=1)
+        internal AudioTimeline Audio;
+        public ScreenRecorder(Rectangle area, string path, int fps, int maxWidth, bool cursor = true, int level=1,Settings audio=null)
         {
-            Completion = Task.Run(() => Record(area, path, fps, maxWidth, cursor, Math.Max(0,Math.Min(2,level)), stop.Token));
+            Completion = Task.Run(() => audio==null ? Record(area, path, fps, maxWidth, cursor, Math.Max(0,Math.Min(2,level)), stop.Token)
+                : RecordWithSound(area,path,fps,maxWidth,cursor,level,audio));
         }
 
-        private static string Record(Rectangle area, string path, int fps, int maxWidth, bool cursor, int level, CancellationToken token)
+        private string RecordWithSound(Rectangle area,string path,int fps,int maxWidth,bool cursor,int level,Settings options)
+        {
+            string stem=Path.Combine(Path.GetDirectoryName(path),Guid.NewGuid().ToString("N"));
+            bool muxed=false;
+            string wav=stem+".wav",silent=stem+Path.GetExtension(path),final=stem+".mux"+Path.GetExtension(path);
+            try{
+                using(Audio=new AudioTimeline(wav,options,true)){
+                    Record(area,silent,fps,maxWidth,cursor,Math.Max(0,Math.Min(2,level)),stop.Token,Audio);
+                    Audio.Stop();
+                }
+                MediaProcess.Run(EncoderPath(),CancellationToken.None,"-nostdin","-v","error","-n","-i",silent,"-i",wav,
+                    "-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-af","apad","-shortest",final);
+                File.Move(final,path);
+                muxed=true;
+                return path;
+            }catch(Exception ex){
+                if(File.Exists(silent))throw new IOException(ex.Message+" · "+silent+(File.Exists(wav)?" · "+wav:""),ex);
+                throw;
+            }finally{
+                if(File.Exists(final))File.Delete(final);
+                if(muxed){File.Delete(silent);File.Delete(wav);}
+            }
+        }
+
+        private static string Record(Rectangle area, string path, int fps, int maxWidth, bool cursor, int level, CancellationToken token,AudioTimeline timeline=null)
         {
             double ratio = Math.Min(1, maxWidth / (double)Math.Max(area.Width, area.Height));
             int width = Math.Max(2, (int)(area.Width * ratio) / 2 * 2);
@@ -414,9 +485,11 @@ namespace Naro
                 var info=new ProcessStartInfo(encoder,args+Platform.Quote(path)){UseShellExecute=false,CreateNoWindow=true,
                     RedirectStandardInput=true,RedirectStandardError=true};
                 using(var process=Process.Start(info)){
+                    if(timeline!=null)timeline.Start();
                     var error=process.StandardError.ReadToEndAsync();
                     while(!process.WaitForExit(60)){
-                        if(!token.IsCancellationRequested) continue;
+                        if(!token.IsCancellationRequested && (timeline==null || !timeline.Completion.IsCompleted)) continue;
+                        if(timeline!=null)timeline.Stop();
                         try{ process.StandardInput.WriteLine("q"); process.StandardInput.Flush(); }catch(IOException){}
                         if(!process.WaitForExit(30000)){process.Kill(); throw new IOException(L.T("the.encoder.did.not.finish.the"));}
                         break;

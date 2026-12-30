@@ -69,7 +69,7 @@ namespace Naro
                 if (request.RequestUri.Host != "example.invalid" || request.Method != HttpMethod.Post ||
                     request.Headers.Authorization.Parameter != "dummy-test-key" || form == null ||
                     !form.Any(item => item.Headers.ContentType.MediaType == "audio/wav") ||
-                    !(await request.Content.ReadAsStringAsync()).Contains("gpt-4o-mini-transcribe"))
+                    !(await request.Content.ReadAsStringAsync()).Contains("whisper-large-v3-turbo"))
                     throw new InvalidOperationException("Bad transcription payload");
                 return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"text\": \" голос \"}") };
             }
@@ -102,6 +102,13 @@ namespace Naro
             StartupCheck(report);
             File.WriteAllText(store.FileAt("legacy.json"), "{\"Width\":480,\"Background\":\"#FF0000\"}");
             Settings legacy = store.Read<Settings>("legacy.json");
+            store.Write("provider.json", new Settings { ApiBase = "https://api.openai.com/v1", VoiceModel = "gpt-4o-mini-transcribe" });
+            var existing = store.Read<Settings>("provider.json");
+            Assert(existing.ApiBase == "https://api.openai.com/v1" && existing.VoiceModel == "gpt-4o-mini-transcribe",
+                "Saved dictation provider and model survive the Groq default", report);
+            File.WriteAllText(store.FileAt("no-host.json"), "{\"ProtectedKey\":\"old-key\"}");
+            Assert(store.Read<Settings>("no-host.json").ProtectedKey == null,
+                "Legacy keys without an endpoint are not sent to Groq", report);
             Assert(legacy.Width == 480 && !legacy.HudEnabled && legacy.HudMask==31 && legacy.WrapText && legacy.AutoHide && legacy.CopyShots && legacy.TimerMinutes == 5,
                 "Upgrade defaults for legacy settings", report);
             var data = new Workspace { Draft = "Проверка UTF-8" };
@@ -122,8 +129,8 @@ namespace Naro
             {
                 report.AppendLine("SKIP  DPAPI API key protection: " + e.Message);
             }
-            Assert(NetworkServices.TranscriptionUri(source.ApiBase).AbsoluteUri == "https://api.openai.com/v1/audio/transcriptions",
-                "Transcription endpoint", report);
+            Assert(NetworkServices.TranscriptionUri(source.ApiBase).AbsoluteUri == "https://api.groq.com/openai/v1/audio/transcriptions" &&
+                source.VoiceModel == "whisper-large-v3-turbo", "Groq default transcription endpoint and model", report);
             uint mods, virtualKey;
             Assert(Platform.ParseHotkey("Ctrl+Alt+S", out mods, out virtualKey) && mods == 0x4003 && virtualKey == 83 &&
                 !Platform.ParseHotkey("S", out mods, out virtualKey), "Global hotkey parsing", report);
@@ -211,6 +218,7 @@ namespace Naro
                 await window.CheckInteractions(directory, report);
                 await window.TestWorkflow(directory, report);
                 await window.FeatureChecks(directory,report);
+                await window.CheckWorkspaceUpgrades(directory,report);
                 window.CloseTestWindow();
                 var restarted=new NaroWindow(signal,true,profile);
                 restarted.Show();
@@ -244,24 +252,33 @@ namespace Naro
             var swatch = new Window
             {
                 WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false,
-                WindowStartupLocation = WindowStartupLocation.CenterScreen, Topmost = true,
+                WindowStartupLocation = WindowStartupLocation.Manual, Topmost = true,
+                Left=SystemParameters.WorkArea.Right-280,Top=SystemParameters.WorkArea.Bottom-215,
                 Width = 260, Height = 190,
                 Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(89, 46, 147))
             };
-            swatch.Show();
+            swatch.SourceInitialized+=(s,e)=>{
+                var source=HwndSource.FromHwnd(new WindowInteropHelper(swatch).Handle);
+                source.CompositionTarget.RenderMode=RenderMode.SoftwareOnly;
+            };
+            swatch.Show();swatch.UpdateLayout();
             try
             {
-                await Task.Delay(220);
                 var location = swatch.PointToScreen(new System.Windows.Point(12, 12));
                 var area = new Rectangle((int)location.X, (int)location.Y, 160, 90);
-                using (Bitmap frame = Capture.Snapshot(area, false))
-                {
-                    var pixel = frame.GetPixel(80, 45);
-                    if (pixel.R != 89 || pixel.G != 46 || pixel.B != 147)
-                    {
+                for(int attempt=0;;attempt++){
+                    await Task.Delay(150);
+                    using(var sample=Capture.Snapshot(area,false)){
+                        var color=sample.GetPixel(80,45);
+                        if(color.R==89 && color.G==46 && color.B==147)break;
+                        if(attempt<11)continue;
                         report.AppendLine("SKIP  Live screen capture: desktop did not expose the test window");
                         return;
                     }
+                }
+                using (Bitmap frame = Capture.Snapshot(area, false))
+                {
+                    var pixel = frame.GetPixel(80, 45);
                     string imagePath = Path.Combine(directory, "screen-test.png");
                     frame.Save(imagePath, ImageFormat.Png);
                     using (var png = new Bitmap(imagePath))
@@ -464,12 +481,22 @@ namespace Naro
             AdvanceNotices(DateTime.Now);
             await Task.Delay(500);
             if (expanded || noticeHost.Opacity < .99 || activeNotice.Title != "Напоминание" ||
-                !cat.Contains(new System.Windows.Point(centre, 120)))
+                !cat.Contains(new System.Windows.Point(centre, 72)) || cat.Contains(new System.Windows.Point(centre, 120)))
                 throw new InvalidOperationException("A notification did not unfold from the collapsed notch.");
-            WriteUi(Path.Combine(directory, "notification.png"), backdrop: Brushes.WhiteSmoke, maxHeight: 145);
+            WriteUi(Path.Combine(directory, "notification.png"), backdrop: Brushes.WhiteSmoke, maxHeight: 90);
+            settings.NoticeCat = true;
+            ApplyShell();
+            UpdateLayout();
+            if (!cat.Contains(new System.Windows.Point(centre, 120)))
+                throw new InvalidOperationException("The optional cat did not restore the notification height.");
+            WriteUi(Path.Combine(directory, "notification-with-cat.png"), backdrop: Brushes.WhiteSmoke, maxHeight: 145);
+            settings.NoticeCat = false;
+            ApplyShell();
             DismissNotice();
             await Task.Delay(500);
             AdvanceNotices(DateTime.Now);
+            if (hideNoticeAt < DateTime.Now.AddSeconds(settings.NoticeSeconds - 1))
+                throw new InvalidOperationException("The layout notice ignored the configured duration.");
             if (activeNotice == null || !activeNotice.Layout || activeNotice.Text != "RU")
                 throw new InvalidOperationException("The notification queue did not advance to the latest layout.");
             settings.Animate = false;
@@ -480,6 +507,7 @@ namespace Naro
 
         internal void TestPages(string directory)
         {
+            settings.Animate = false;
             Expand(false);
             foreach (var route in new[]
             {
@@ -496,13 +524,12 @@ namespace Naro
                     backdrop: route[0] == "home" ? Brushes.WhiteSmoke : null);
             }
             Navigate("home", null);
-            weather = new[] { "Москва, Россия", "−3 °C", "Снег  ·  ощущается −6 °C  ·  ветер 11 км/ч" };
+            weather = new[] { "Москва, Россия", "−3 °C", "Снег  ·  ощущается −6 °C  ·  ветер 11 км/ч", "snow" };
             metrics = new double[] { 15, 23, 48 };
             data.Reminders.Add(new Reminder { Text = "Встреча с командой", DueUtc = DateTime.UtcNow.AddMinutes(40).Ticks });
             RefreshLabels();
             UpdateLayout();
             WriteUi(Path.Combine(directory, "home-example.png"), backdrop: Brushes.WhiteSmoke);
-            settings.Zoom=86;
             SetVpnState(true,"sample","VPN");
             countryCode="NL";SetVpnState(true,"sample","VPN");
             duration=265;position=94;sampledAt=transportClock.Elapsed.TotalSeconds;
@@ -511,6 +538,16 @@ namespace Naro
             PaintMedia(); artist.Text=performer; heart.IsEnabled=true;
             if(elapsedLabel.Text!="1:34 / 4:25" || remainingLabel.Text!="−2:51" || !timeline.IsEnabled)
                 throw new InvalidOperationException("Player timeline labels");
+            UpdateLayout();
+            WriteUi(Path.Combine(directory,"player.png"),backdrop:Brushes.WhiteSmoke);
+            var priorShelf=shelfList.ItemsSource;
+            shelfList.ItemsSource=Enumerable.Range(1,8).Select(i=>new ShelfItem{Name="Document "+i+".txt"}).ToArray();
+            UpdateLayout();
+            if(content.ScrollableHeight>0 || shelfList.ActualHeight<40 || timeline.ActualWidth<80)
+                throw new InvalidOperationException("Player and populated shelf do not fit together on the overview");
+            WriteUi(Path.Combine(directory,"populated.png"),backdrop:Brushes.WhiteSmoke);
+            shelfList.ItemsSource=priorShelf;
+            settings.Zoom=86;
             Reposition(); UpdateLayout();
             WriteUi(Path.Combine(directory,"compact.png"),backdrop:Brushes.WhiteSmoke);
             if(content.ScrollableHeight>0) throw new InvalidOperationException("Dashboard requires scrolling");
@@ -524,7 +561,7 @@ namespace Naro
             preferences.Show();
             preferences.UpdateLayout();
             WriteUi(Path.Combine(directory, "preferences.png"), (FrameworkElement)preferences.Content);
-            foreach (string category in new[] { "Оформление", "Захват", "Диктовка", "Клавиши", "Уведомления", "Звуки", "Буфер и полка", "Инструменты", "Система", "Счётчики", "Основные" })
+            foreach (string category in new[] { "Оформление", "Захват", "Диктовка", "Клавиши", "Уведомления", "Звуки", "Буфер и полка", "Инструменты", "Система", "Счётчики", "ext.extensions", "about", "Основные" })
             {
                 preferences.ShowCategory(category);
                 preferences.UpdateLayout();
@@ -587,6 +624,7 @@ namespace Naro
             SelfTest.Assert(!finding && shellLayer.Visibility==Visibility.Visible,"Animated search restores notch",report);
             settings.Animate=false;
             Navigate("home",null);
+            await CheckFileActions(directory,report);
             var original=Path.Combine(testFolders[0],"Другое.txt");
             dropOnShelf(new DataObject(DataFormats.FileDrop,new[]{original,original}));
             for(int n=0;n<100 && shelfBusy;n++)await Task.Delay(20);
@@ -600,7 +638,12 @@ namespace Naro
             data.Shelf.Add(second);
             Navigate("work", "shelf");
             shelfList.SelectedItems.Add(sample);
+            var preview=FindUi<Wpf.Button>(content,L.T("files.preview"));
+            preview.RaiseEvent(new RoutedEventArgs(Wpf.Button.ClickEvent));
+            SelfTest.Assert(preview.IsEnabled && fileViewer!=null && fileViewer.IsVisible,"Open shelf preview by button",report);
+            fileViewer.Close();
             shelfList.SelectedItems.Add(second);
+            SelfTest.Assert(!preview.IsEnabled,"Preview button needs a single selection",report);
             SelfTest.Assert(shelfList.SelectionMode == Wpf.SelectionMode.Extended &&
                 shelfList.SelectedItems.Count == 2, "Shelf accepts a multi-file range selection", report);
             FindUi<Wpf.Button>(content, L.T("remove.from.shelf")).RaiseEvent(new RoutedEventArgs(Wpf.Button.ClickEvent));
@@ -629,6 +672,13 @@ namespace Naro
             SelfTest.Assert(Enumerable.Range(1,5).Select(i=>Chirp.Synthesize(i).Length).Distinct().Count()==5,"Five notification sounds",report);
             var chirp=Chirp.Synthesize();
             File.WriteAllBytes(Path.Combine(directory,"Naro.wav"),chirp);
+            using (var wav = new NAudio.Wave.WaveFileReader(Path.Combine(directory, "Naro.wav")))
+            {
+                var samples = new byte[chirp.Length-44];
+                SelfTest.Assert(wav.WaveFormat.SampleRate == 16000 && wav.WaveFormat.Channels == 1 &&
+                    wav.WaveFormat.BitsPerSample == 16 && wav.Read(samples,0,samples.Length)==samples.Length &&
+                    samples.SequenceEqual(chirp.Skip(44)), "NAudio reads back exact saved PCM samples",report);
+            }
             SelfTest.Assert(chirp.Length==9004 && BitConverter.ToInt32(chirp,40)==8960,"Notification PCM clip 280 ms",report);
             Uri link;
             SelfTest.Assert(WebLink("https://example.com/naro",out link) && !WebLink("file:///C:/test",out link) &&
@@ -677,7 +727,61 @@ namespace Naro
             DismissNotice(); AdvanceNotices(DateTime.Now);
             cat.Configure(1,true);
             SelfTest.Assert(!cat.Contains(new System.Windows.Point(ActualWidth/2,12)) && cat.OverCrown(new System.Windows.Point(ActualWidth/2,0)), "Hidden notch edge trigger",report);
-            cat.Configure(1,false);
+            foreach (bool smooth in new[] { false, true })
+            {
+                cat.Configure(.8,true,smooth);
+                double height=cat.ActualHeight-4;
+                bool continuous=true;
+                foreach (double progress in new[] { .001, .01, .05, .18, .5, 1, .05, .001, 0 })
+                {
+                    cat.SetSurface(progress,0);
+                    var bounds=cat.Outline.Bounds;
+                    continuous &= progress==0 ? bounds.IsEmpty :
+                        Math.Abs(bounds.Height-height*progress)<.01 && Math.Abs(bounds.Top)<.01 &&
+                        (progress>.01 || bounds.Width<cat.ActualWidth*.05);
+                    if(!smooth && (progress==.01 || progress==.05 || progress==.18))
+                    {
+                        UpdateLayout();
+                        WriteUi(Path.Combine(directory,"hidden-"+(int)(progress*100)+".png"),
+                            backdrop:Brushes.WhiteSmoke,maxHeight:145);
+                    }
+                }
+                SelfTest.Assert(continuous,"Hidden panel grows from zero and closes without a crown, smooth="+smooth,report);
+            }
+            bool hideRest = settings.HideRest, hover = settings.Hover, smoothCrown = settings.SmoothCrown;
+            int closeDelay = settings.CloseDelay, hoverDelay = settings.HoverDelay;
+            settings.HideRest = true;
+            settings.Hover = false;
+            settings.CloseDelay = settings.HoverDelay = 0;
+            foreach (bool smooth in new[] { false, true })
+            {
+                settings.SmoothCrown = smooth;
+                Reposition();
+                UpdateLayout();
+                var edge = new System.Windows.Point(cat.ActualWidth / 2 + 40, 0);
+                var outsideEdge = new System.Windows.Point(-30, 200);
+                var start = DateTime.Now;
+                waitForExit = false;
+                suppressHover = DateTime.MinValue;
+                ProcessPointer(edge, start, false);
+                bool opened = expanded;
+                // Two pointer samples can occur before WPF renders the first frame.
+                ProcessPointer(edge, start.AddMilliseconds(85), false);
+                bool openedBeforeFirstFrame = expanded;
+                await Task.Delay(settings.MotionMs + 100);
+                ProcessPointer(edge, DateTime.Now, false);
+                bool stayedOpen = expanded && (double)GetValue(RevealProperty) > .99;
+                ProcessPointer(outsideEdge, DateTime.Now, false);
+                SelfTest.Assert(opened && openedBeforeFirstFrame && stayedOpen && !expanded,
+                    "Hidden edge opens at zero delay and closes on pointer exit, smooth=" + smooth, report);
+                Collapse(false);
+            }
+            settings.HideRest = hideRest;
+            settings.Hover = hover;
+            settings.SmoothCrown = smoothCrown;
+            settings.CloseDelay = closeDelay;
+            settings.HoverDelay = hoverDelay;
+            Reposition();
             cat.Badge("♫  Длинное название музыкальной композиции");
             UpdateLayout();
             WriteUi(Path.Combine(directory,"badge.png"),backdrop:Brushes.WhiteSmoke,maxHeight:55);
@@ -709,6 +813,12 @@ namespace Naro
             ProcessPointer(outside, now, false);
             ProcessPointer(outside, now.AddSeconds(1), false);
             SelfTest.Assert(expanded, "Panel stays open after hotkey while pointer is outside", report);
+            int previousDelay=settings.CloseDelay;
+            settings.CloseDelay=0;
+            ProcessPointer(outside, now.AddSeconds(5), false);
+            SelfTest.Assert(!expanded,"Zero close delay collapses on first eligible pointer sample",report);
+            settings.CloseDelay=previousDelay;
+            Expand(false);
             settings.AutoHide = false;
             ProcessPointer(outside, now.AddSeconds(6), false);
             ProcessPointer(outside, now.AddSeconds(9), false);
@@ -748,6 +858,10 @@ namespace Naro
             timerAction.RaiseEvent(new RoutedEventArgs(Wpf.Button.ClickEvent));
             SelfTest.Assert(data.Reminders.Count == 1 && data.TimerRemainingTicks > TimeSpan.FromMinutes(7).Ticks &&
                 data.TimerDueUtc == 0, "Schedule reminder and pause timer", report);
+            long paused = data.TimerRemainingTicks;
+            click(L.T("timer.minute"));
+            SelfTest.Assert(data.TimerDueUtc == 0 && data.TimerRemainingTicks == paused + TimeSpan.TicksPerMinute,
+                "Add a minute without resuming a paused timer", report);
             ToggleTimer("");
             settings.Quiet = true;
             EnqueueNotice("Раскладка", "EN", true);
@@ -803,6 +917,9 @@ namespace Naro
                     dialog.ShowCategory("Клавиши");
                     var searchKey=FindUi<Wpf.TextBox>(dialog,"Поиск");
                     SelfTest.Assert(searchKey.IsReadOnly && searchKey.Text=="Alt+Space","Search key recording field",report);
+                    SelfTest.Assert(FindUi<Wpf.TextBox>(dialog,L.T("capture.full.shot")).Text=="Ctrl+Alt+Shift+S" &&
+                        FindUi<Wpf.TextBox>(dialog,L.T("capture.area.video")).Text=="Ctrl+Alt+Shift+R",
+                        "Capture shortcut fields match their actions", report);
                     dialog.ShowCategory("Оформление");
                     var shape = FindUi<Wpf.ComboBox>(dialog, "Форма чёлки");
                     SelfTest.Assert(shape.SelectedIndex == 0, "Cat ears are the default notch shape", report);
@@ -881,11 +998,17 @@ namespace Naro
                     "Pinned image zoom preserves its aspect ratio within one display pixel", report);
                 pinned.Zoom(-1);
                 SelfTest.Assert(Math.Abs(pinned.Width - width) <= 1, "Pinned image zooms back down", report);
+                pinned.Opacity = .5;
+                pinned.Zoom(1);
+                pinned.ResetView();
+                SelfTest.Assert(pinned.Opacity == 1 && Math.Abs(pinned.Width - width) <= 1,
+                    "Reset pinned screenshot size and opacity", report);
                 pinned.UpdateLayout();
                 WriteUi(Path.Combine(store.Root, "pinned-shot.png"), (FrameworkElement)pinned.Content);
             }
             finally { pinned.Close(); }
             SelfTest.Assert(File.Exists(savedPath), "Closing the pinned screenshot preserves the saved PNG", report);
+            await CheckCaptureKeys(area, report);
         }
 
         private void WriteUi(string path, FrameworkElement target = null, Brush backdrop = null, int maxHeight = int.MaxValue,int dpi=96)

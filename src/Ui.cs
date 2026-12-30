@@ -36,7 +36,7 @@ namespace Naro
             if (accent)
             {
                 control.SetResourceReference(Control.BorderBrushProperty, "AccentEdge");
-                control.SetResourceReference(Control.ForegroundProperty, "Accent");
+                control.SetResourceReference(Control.ForegroundProperty, "AccentInk");
                 control.SetResourceReference(Control.BackgroundProperty, "AccentSurface");
             }
             control.Click += (sender, args) => run();
@@ -60,23 +60,31 @@ namespace Naro
             return control;
         }
 
+        public static Button Primary(string label, Action run)
+        {
+            var button = Button(label, run);
+            button.Template = (ControlTemplate)Application.Current.FindResource("PrimaryAction");
+            button.Foreground = Brushes.Black;
+            button.FontWeight = FontWeights.SemiBold;
+            button.MinHeight = 33;
+            return button;
+        }
+
         public static Button Tab(string glyph, string label, bool selected, Action run)
         {
-            var tab = Button(label, run, selected);
-            tab.Margin = new Thickness(1, 0, 1, 0);
-            tab.Padding = new Thickness(4, 4, 4, 4);
-            tab.MinHeight = 32;
-            if (!selected)
-            {
-                tab.Background = Brushes.Transparent;
-                tab.BorderBrush = Brushes.Transparent;
-            }
-            string color = selected ? "Accent" : "Muted";
-            var symbol = Icon(glyph, color, 13);
-            symbol.Margin = new Thickness(0, 0, 6, 0);
-            var caption = Text(label, 12, selected ? "Accent" : "Ink", selected);
+            var tab = Button(label, run);
+            tab.Template = (ControlTemplate)Application.Current.FindResource("PageTab");
+            tab.Margin = new Thickness(0);
+            tab.Height = 34;
+            tab.Background = Brushes.Transparent;
+            tab.BorderBrush = Brushes.Transparent;
+            string color = selected ? "OnAccent" : "Muted";
+            var symbol = Surface.Glyph(glyph, color, 17);
+            symbol.Margin = new Thickness(0, 0, 7, 0);
+            var caption = Text(label, 13, color, true);
             caption.TextWrapping = TextWrapping.NoWrap;
-            tab.Content = Row(symbol, caption);
+            tab.Content = new Viewbox { StretchDirection=StretchDirection.DownOnly, Margin=new Thickness(3,0,3,0),
+                Child = new StackPanel { Orientation=Orientation.Horizontal, Children={ symbol, caption } } };
             return tab;
         }
 
@@ -114,8 +122,9 @@ namespace Naro
         {
             return new Border
             {
-                Background = Brushes.Black, BorderBrush = Brush("Edge"), BorderThickness = new Thickness(0,1,0,0),
-                Padding = new Thickness(4,Math.Min(11,padding),4,4), Margin = (Thickness)Application.Current.FindResource("GroupGap"),
+                Background = Brush("Card"), CornerRadius = new CornerRadius(19),
+                BorderBrush=Brushes.Transparent, BorderThickness=new Thickness(1),
+                Padding = new Thickness(padding-1, Math.Min(12,padding)-1, padding-1, Math.Max(4,padding-7)), Margin = (Thickness)Application.Current.FindResource("GroupGap"),
                 Child = content
             };
         }
@@ -138,12 +147,14 @@ namespace Naro
         {
             foreach(var button in buttons){
                 button.Margin=new Thickness(2,0,2,0);
-                button.FontSize=12;
                 button.Padding=new Thickness(2,5,2,5);
-                if(button.ReadLocalValue(Control.BackgroundProperty)==DependencyProperty.UnsetValue)
-                    button.Background=Brushes.Transparent;
+                bool selected=button.ReadLocalValue(Control.BackgroundProperty)!=DependencyProperty.UnsetValue;
+                button.Background=selected ? Brush("Raised") : Brushes.Transparent;
+                button.Content = new Viewbox { StretchDirection=StretchDirection.DownOnly,
+                    Child = Text((string)button.Content,13,selected?"Ink":"Muted",selected) };
             }
-            var grid=Tiles(buttons.Length,buttons);
+            var grid=new UniformGrid { Columns=buttons.Length };
+            foreach(var button in buttons) grid.Children.Add(button);
             grid.Margin=new Thickness(0,0,0,10);
             return grid;
         }
@@ -152,6 +163,11 @@ namespace Naro
         {
             var panel = new UniformGrid { Columns = columns };
             foreach (UIElement element in elements) panel.Children.Add(element);
+            if(columns<=4 && elements.Length == columns && elements.All(e => e is Button))
+            {
+                for (int i=0; i<columns; i++)
+                    ((Button)elements[i]).Margin = new Thickness(i==0?0:3,0,i==columns-1?0:3,6);
+            }
             if(columns==2 && elements.Length==2 && elements[0] is Border && elements[1] is Border){
                 ((Border)elements[0]).Margin=new Thickness(0,0,4,8);
                 ((Border)elements[1]).Margin=new Thickness(4,0,0,8);
@@ -161,9 +177,12 @@ namespace Naro
 
         public static DockPanel Caption(string glyph,string title){
             var row=new DockPanel{Margin=new Thickness(0,0,0,10)};
-            var icon=Icon(glyph,"Accent",15);icon.Margin=new Thickness(1,0,8,0);
+            var icon=Surface.Glyph(glyph,"KeyInk",19);
+            icon.Margin=new Thickness(1,0,8,0);
             row.Children.Add(icon);
-            row.Children.Add(Text(title,14,"Ink",true));
+            var label=Text(title,15,"Ink",true);
+            label.VerticalAlignment=VerticalAlignment.Center;
+            row.Children.Add(label);
             return row;
         }
 

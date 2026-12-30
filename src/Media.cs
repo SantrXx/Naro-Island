@@ -43,6 +43,10 @@ namespace Naro
         private bool isPlaying, mediaBusy, canPrevious, canNext, canToggle;
         private DateTime pollAt;
         private ImageBrush artwork;
+        private Border playerCard;
+        private Brush albumBrush;
+        private Color? albumColor;
+        private DateTime retryArtwork;
 
         private string heartState;
         private Button paintedHeart;
@@ -51,10 +55,9 @@ namespace Naro
             if(cover==null) return;
             bool active=media!=null || mediaTitle!="";
             trackInfo.Visibility=active?Visibility.Visible:Visibility.Collapsed;
-            if(shelfList!=null)shelfList.MaxHeight=active?48:140;
-            foreach(Button tool in quickTools.Children)tool.Height=active?37:30;
+            if(shelfList!=null) shelfList.MaxHeight=active?48:123;
             PaintTimeline();
-            var state=likeSource+"|"+sentLike;
+            var state=likeSource+"|"+trackLiked;
             if(heartState!=state || paintedHeart!=heart){PaintHeart();heartState=state;paintedHeart=heart;}
             song.Text=string.IsNullOrWhiteSpace(mediaTitle) ? L.T("nothing.playing") : mediaTitle;
             artist.Text=media==null ? L.T("no.active.player") : performer;
@@ -62,11 +65,11 @@ namespace Naro
             ((TextBlock)transport.Content).Text=isPlaying ? "\uE769" : "\uE768";
             previous.IsEnabled=canPrevious; following.IsEnabled=canNext;
             transport.IsEnabled=canToggle;
+            playerCard.Background=artwork==null ? Ui.Brush("Player") : albumBrush;
             if(artwork!=null){cover.Background=artwork; cover.Child=null;}
             else if(cover.Child==null){
-                cover.Background=Ui.Brush("AccentSurface");
-                var glyph=Ui.Icon("\uE8D6","Accent",27);
-                glyph.HorizontalAlignment=HorizontalAlignment.Center;
+                cover.Background=Brushes.Transparent;
+                var glyph=Surface.Lens("music",44,"Accent");
                 cover.Child=glyph;
             }
         }
@@ -104,9 +107,15 @@ namespace Naro
                 try{ReadTimeline(play,id!=identity);}catch(Exception){duration=0;seekable=false;}
                 if(id!=identity){
                     identity=id;
+                    trackLiked = null;
+                    nextTrackLike = DateTime.MinValue;
                     artwork=null;
-                    PaintMedia();
-                    if(info.Thumbnail!=null) try{
+                    albumColor=null;
+                    retryArtwork=DateTime.MinValue;
+                }
+                if (artwork == null && info.Thumbnail != null && DateTime.UtcNow >= retryArtwork) {
+                    retryArtwork=DateTime.UtcNow.AddSeconds(15);
+                    try{
                         using(var thumb=await WinRt.Wait<IRandomAccessStreamWithContentType>(info.Thumbnail.OpenReadAsync())){
                             if(thumb.Size>8000000 || thumb.Size==0)return;
                             var bytes=new byte[(int)thumb.Size];
@@ -114,22 +123,41 @@ namespace Naro
                                 if(await WinRt.Wait<uint>(reader.LoadAsync((uint)bytes.Length))!=bytes.Length)return;
                                 reader.ReadBytes(bytes);
                             }
-                            using(var stream=new MemoryStream(bytes)){
-                                var image=new BitmapImage();
-                                image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;
-                                image.StreamSource=stream;image.DecodePixelWidth=180;image.EndInit();
-                                artwork=new ImageBrush(image){Stretch=Stretch.UniformToFill};
-                            }
+                            var result=await Task.Run(()=>{
+                                using(var stream=new MemoryStream(bytes)){
+                                    var image=new BitmapImage();
+                                    image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;
+                                    image.StreamSource=stream;image.DecodePixelWidth=180;image.EndInit();
+                                    if(image.PixelHeight>2048)throw new InvalidDataException();
+                                    image.Freeze();
+                                    var color=ArtworkColor(image);
+                                    var fill=color.HasValue?AlbumBackground(color):null;
+                                    if(fill!=null)fill.Freeze();
+                                    return new {image,color,fill};
+                                }
+                            });
+                            if(id!=identity || quitting)return;
+                            albumColor=result.color;
+                            albumBrush=result.fill??Ui.Brush("Player");
+                            artwork=new ImageBrush(result.image){Stretch=Stretch.UniformToFill};
                         }
                     }catch(Exception){ artwork=null; }
                 }
             }catch(Exception){manager=null;ResetMedia();pollAt=DateTime.UtcNow.AddSeconds(5);}
-            finally{mediaBusy=false;PaintMedia();}
+            finally {
+                mediaBusy=false;
+                if (!quitting) {
+                    SyncArtworkTheme();
+                    PaintMedia();
+                    PollTrackLike();
+                }
+            }
         }
 
         private void ResetMedia(){
+            albumColor=null;
             seekNumber++;seekable=false;holdPosition=holdStatus=DateTime.MinValue;
-            media=null; likeSource="";duration=position=0;sentLike=""; identity=mediaTitle=performer=""; artwork=null;
+            media=null; likeSource="";duration=position=0;trackLiked=null; identity=mediaTitle=performer=""; artwork=null;
             canPrevious=canNext=canToggle=isPlaying=false;
         }
 

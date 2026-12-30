@@ -9,19 +9,23 @@ namespace Naro
     {
         private const double RestHalfWidth = 75;
         public const double FaceBand = 59;
+        public const double CompactNoticeTop = 5;
+        public const double CompactNoticeBottom = 80;
         public const double NoticeBottom = 134;
         public const double NoticeWidth = 388;
 
         private static readonly DependencyProperty LidProperty = VisualNumber("Lid", 1, false);
         private static readonly DependencyProperty EarProperty = VisualNumber("Ear", 0, true);
         private static readonly DependencyProperty BreathProperty = VisualNumber("Breath", 0, true);
-        private static readonly DependencyProperty GazeXProperty = VisualNumber("GazeX", 0, false);
-        private static readonly DependencyProperty GazeYProperty = VisualNumber("GazeY", 0, false);
+        // Keep the animated face separate from the panel-sized background.
+        private readonly DrawingVisual face = new DrawingVisual();
+        private readonly TranslateTransform pupils = new TranslateTransform();
         private static readonly DependencyProperty Tilt=VisualNumber("Tilt",0,false);
         private static readonly DependencyProperty Tongue=VisualNumber("Tongue",0,false);
         private static readonly DependencyProperty Flick=VisualNumber("Flick",0,false);
         private static readonly Brush Ink=new SolidColorBrush(Color.FromRgb(11,10,18));
-        private static readonly Brush Tile=new SolidColorBrush(Color.FromRgb(193,178,255));
+        private Brush Tile=Brushes.Lavender;
+        internal void SetTile(Brush tile){Tile=tile;UpdateFace();}
         private static readonly Brush Pink=new SolidColorBrush(Color.FromRgb(255,60,78));
         private static readonly Pen Smile=Line(Colors.White,3.4);
         private static readonly Geometry Nose=Geometry.Parse("M59 76H69L64 82Z");
@@ -43,7 +47,15 @@ namespace Naro
         public CatNotch()
         {
             IsHitTestVisible = false;
+            AddVisualChild(face);
             SizeChanged += (s, e) => UpdateOutline();
+        }
+
+        protected override int VisualChildrenCount { get { return 1; } }
+        protected override Visual GetVisualChild(int index)
+        {
+            if (index != 0) throw new ArgumentOutOfRangeException("index");
+            return face;
         }
 
         public Geometry Outline { get { return outline; } }
@@ -51,21 +63,26 @@ namespace Naro
 
         private static DependencyProperty VisualNumber(string name, double initial, bool reshape)
         {
-            PropertyChangedCallback redraw = reshape ? new PropertyChangedCallback((s, e) => ((CatNotch)s).UpdateOutline()) : null;
             return DependencyProperty.Register(name, typeof(double), typeof(CatNotch),
-                new FrameworkPropertyMetadata(initial, FrameworkPropertyMetadataOptions.AffectsRender, redraw));
+                new PropertyMetadata(initial, (s, e) => {
+                    var cat = (CatNotch)s;
+                    if(reshape && (cat.open>=1 || cat.notice>=1))return;
+                    if (reshape) cat.UpdateOutline();
+                    else cat.UpdateFace();
+                }));
         }
 
-        public void SetSurface(double panel, double notification)
+        public void SetSurface(double panel, double notification, bool noticeCat = false)
         {
-            if (open == panel && notice == notification) return;
+            if (open == panel && notice == notification && showNoticeCat == noticeCat) return;
+            showNoticeCat = noticeCat;
             open = panel;
             notice = notification;
             UpdateOutline();
         }
 
         private double crownScale=1;
-        private bool invisible, smoothCrown;
+        private bool invisible, smoothCrown, showNoticeCat;
         private string badge="";
         public void Configure(double scale, bool hide, bool smooth = false)
         {
@@ -76,38 +93,46 @@ namespace Naro
         }
         public void Badge(string text)
         {
-            if(badge!=text){ badge=text; InvalidateVisual(); }
+            if(badge!=text){
+                badge=text;
+                if(!invisible && Math.Max(open,notice)<.32) InvalidateVisual();
+            }
         }
         public bool Contains(Point point) { return outline.FillContains(point); }
 
         public bool OverCrown(Point point)
         {
-            if(invisible && open==0) return point.Y>=0 && point.Y<3 && Math.Abs(point.X-ActualWidth/2)<=RestHalfWidth*crownScale;
+            // The hidden notch uses a fixed activation strip, independent of the animated outline.
+            if (invisible) return point.Y >= 0 && point.Y < 3 &&
+                Math.Abs(point.X - ActualWidth / 2) <= RestHalfWidth * crownScale;
             return point.Y >= 0 && point.Y <= 49*crownScale && Math.Abs(point.X - ActualWidth / 2) <= RestHalfWidth*crownScale
                 && Contains(point);
         }
 
+        private readonly Point[] leftSide=new Point[13],rightSide=new Point[13];
         private void UpdateOutline()
         {
             if (ActualWidth <= 0 || ActualHeight <= 0) return;
             double flex = (double)GetValue(EarProperty);
             double breath = (double)GetValue(BreathProperty);
-            double restWeight = (1 - open) * (1 - notice);
+            // A hidden crown has no resting silhouette. Grow directly from the
+            // top edge, including when a reveal reverses or a notification opens.
+            double restWeight = invisible ? 0 : (1 - open) * (1 - notice);
             double noticeWeight = (1 - open) * notice;
             double centre = ActualWidth / 2;
-            double restHalf = Math.Min(centre, RestHalfWidth + breath * .45);
+            double restHalf = invisible ? 0 : Math.Min(centre, RestHalfWidth + breath * .45);
             double noticeHalf = Math.Min(centre, NoticeWidth / 2);
             double panelHeight = Math.Max(NoticeBottom, ActualHeight - 4);
             double spread = 1 - Math.Pow(1 - open, 4);
             double narrowHalf = restHalf * (1 - notice) + noticeHalf * notice;
             double half = narrowHalf * (1 - spread) + centre * spread;
-            double bottom = NoticeBottom * noticeWeight + panelHeight * open;
-            double surface = noticeWeight + open;
+            double bottom = (showNoticeCat ? NoticeBottom : CompactNoticeBottom) * noticeWeight + panelHeight * open;
+            double surface = invisible ? Math.Min(1, Math.Min(half / 64, bottom / 78)) : noticeWeight + open;
             var geometry = new StreamGeometry();
             using (StreamGeometryContext g = geometry.Open())
             {
-                var left = new Point[13];
-                var right = new Point[13];
+                var left = leftSide;
+                var right = rightSide;
                 double originalWeight = smoothCrown ? 0 : restWeight;
                 DrawHalf(left, -1, Math.Max(0, -flex), centre, half, originalWeight, surface, bottom, breath);
                 DrawHalf(right, 1, Math.Max(0, flex), centre, half, originalWeight, surface, bottom, breath);
@@ -123,10 +148,14 @@ namespace Naro
                 for (int i = 11; i >= 2; i -= 3)
                     g.BezierTo(left[i], left[i - 1], left[i - 2], true, true);
             }
-            double scale = 1 + (crownScale-1)*Math.Pow(restWeight,8);
-            geometry.Transform=new ScaleTransform(Math.Min(centre/half,scale),1+(scale-1)*.65,centre,0);
+            if (!invisible)
+            {
+                double scale = 1 + (crownScale-1)*Math.Pow(restWeight,8);
+                geometry.Transform=new ScaleTransform(Math.Min(centre/half,scale),1+(scale-1)*.65,centre,0);
+            }
             geometry.Freeze();
-            outline = invisible && restWeight>=1 ? Geometry.Empty : geometry;
+            outline = invisible && bottom<=0 ? Geometry.Empty : geometry;
+            UpdateFace();
             InvalidateVisual();
             if (OutlineChanged != null) OutlineChanged(this, EventArgs.Empty);
         }
@@ -145,7 +174,7 @@ namespace Naro
             side[8] = HalfPoint(sign, centre, half, rest, surface, -36, 34 + breath, -18, bottom);
             side[9] = HalfPoint(sign, centre, half, rest, surface, -42, 30 + breath, -31, bottom);
             side[10] = HalfPoint(sign, centre, half, rest, surface, -47, 28 + breath, -42, bottom);
-            side[11] = new Point(centre + sign * 19, (31 + breath) * rest + bottom);
+            side[11] = new Point(centre + sign * Math.Min(19,half-42*surface), (31 + breath) * rest + bottom);
             side[12] = new Point(centre, (31 + breath) * rest + bottom);
         }
 
@@ -184,14 +213,21 @@ namespace Naro
                 drawing.DrawText(text,new Point((ActualWidth-text.MaxTextWidth)/2,Math.Max(0,(30*(1+(crownScale-1)*.65)-text.Height)/2)));
                 drawing.Pop(); drawing.Pop();
             }
-            double look = Math.Max(open, notice * .82);
+        }
+
+        private void UpdateFace()
+        {
+            using (var drawing = face.RenderOpen()) DrawFace(drawing);
+        }
+
+        private void DrawFace(DrawingContext drawing)
+        {
+            double look = Math.Max(open, showNoticeCat ? notice * .82 : 0);
             double visibility = look * (1 - Math.Min(1,notice*2)*open);
             if (visibility <= .01) return;
             double centre = ActualWidth / 2;
             double eyeY = 25 + 4 * visibility;
             double lid = (double)GetValue(LidProperty);
-            double gazeX = (double)GetValue(GazeXProperty);
-            double gazeY = (double)GetValue(GazeYProperty);
             drawing.PushClip(outline);
             drawing.PushOpacity(visibility);
             drawing.PushTransform(new TranslateTransform(centre,eyeY+2));
@@ -207,8 +243,8 @@ namespace Naro
                 drawing.Pop();if(i==1)drawing.Pop();
             }
             drawing.DrawGeometry(Ink,null,Head);
-            DrawEye(drawing,44,65,lid,gazeX,gazeY);
-            DrawEye(drawing,84,65,lid,gazeX,gazeY);
+            DrawEye(drawing,44,65,lid);
+            DrawEye(drawing,84,65,lid);
             double tongue=(double)GetValue(Tongue);
             if(tongue>.01)drawing.DrawRoundedRectangle(Pink,null,new Rect(58,84,12,14*tongue),6,6);
             drawing.DrawGeometry(Brushes.White,null,Nose);
@@ -226,7 +262,7 @@ namespace Naro
             return line;
         }
 
-        private static void DrawEye(DrawingContext drawing, double x, double y, double lid, double gazeX, double gazeY)
+        private void DrawEye(DrawingContext drawing, double x, double y, double lid)
         {
             drawing.PushTransform(new TranslateTransform(x,y));
             double blend=Math.Min(1,Math.Max(0,(.35-lid)*4));
@@ -234,9 +270,11 @@ namespace Naro
             var shape=new EllipseGeometry(new Point(),12.5,12.5*lid);
             drawing.DrawGeometry(Brushes.White,null,shape);
             drawing.PushClip(shape);
-            var p=new Point(1.3+gazeX*1.65,gazeY*1.9);
+            drawing.PushTransform(pupils);
+            var p=new Point(1.3,0);
             drawing.DrawEllipse(Ink,null,p,6.6,9);
             drawing.DrawEllipse(Brushes.White,null,new Point(p.X+2,p.Y-5),2,2);
+            drawing.Pop();
             drawing.Pop();drawing.Pop();
             drawing.PushOpacity(blend);drawing.DrawGeometry(null,Smile,Happy);drawing.Pop();drawing.Pop();
         }
@@ -293,27 +331,28 @@ namespace Naro
         {
             if ((target - gazeTarget).LengthSquared < .0006) return;
             gazeTarget = target;
-            MovePupil(GazeXProperty, target.X);
-            MovePupil(GazeYProperty, target.Y);
+            MovePupil(TranslateTransform.XProperty, target.X*1.65);
+            MovePupil(TranslateTransform.YProperty, target.Y*1.9);
         }
 
         private void MovePupil(DependencyProperty property, double target)
         {
-            double start = (double)GetValue(property);
-            SetCurrentValue(property, target);
-            BeginAnimation(property, new DoubleAnimation(start, target, TimeSpan.FromMilliseconds(290))
+            double start = (double)pupils.GetValue(property);
+            pupils.SetValue(property, target);
+            pupils.BeginAnimation(property, new DoubleAnimation(start, target, TimeSpan.FromMilliseconds(290))
             {
-                FillBehavior = FillBehavior.HoldEnd,
+                FillBehavior = FillBehavior.Stop,
                 EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut }
             }, HandoffBehavior.SnapshotAndReplace);
         }
 
         public void StopMotion()
         {
-            foreach (DependencyProperty property in new[] { LidProperty, EarProperty, BreathProperty, GazeXProperty, GazeYProperty,Tilt,Flick,Tongue })
+            foreach (DependencyProperty property in new[] { LidProperty, EarProperty, BreathProperty,Tilt,Flick,Tongue })
                 BeginAnimation(property, null);
-            SetValue(GazeXProperty, 0.0);
-            SetValue(GazeYProperty, 0.0);
+            pupils.BeginAnimation(TranslateTransform.XProperty,null);
+            pupils.BeginAnimation(TranslateTransform.YProperty,null);
+            pupils.X = pupils.Y = 0;
             gazeTarget = new Point();
         }
     }

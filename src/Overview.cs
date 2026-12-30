@@ -11,8 +11,7 @@ namespace Naro
 {
     internal sealed partial class NaroWindow
     {
-        private UIElement trackInfo;
-        private Panel quickTools;
+        private StackPanel trackInfo;
         private TextBlock clockHome, song, artist, outputName, volumePercent;
         private Button transport;
         private Slider master;
@@ -20,7 +19,29 @@ namespace Naro
         private Button previous, following;
         private bool syncingVolume;
         private MMDevice device;
-        private DateTime deviceCheck;
+        private int audioRevision;
+        private bool samplingAudio;
+        private sealed class AudioSnapshot
+        {
+            internal string Id,Name;
+            internal bool? OutputMute,InputMute;
+            internal float Volume;
+        }
+        private static AudioSnapshot ReadAudio()
+        {
+            var result=new AudioSnapshot();
+            try{
+                using(var devices=new MMDeviceEnumerator())
+                using(var endpoint=devices.GetDefaultAudioEndpoint(DataFlow.Render,Role.Multimedia)){
+                    result.Volume=endpoint.AudioEndpointVolume.MasterVolumeLevelScalar;
+                    result.OutputMute=endpoint.AudioEndpointVolume.Mute;
+                    result.Name=endpoint.FriendlyName;
+                    result.Id=endpoint.ID;
+                }
+            }catch(Exception){result.OutputMute=null;}
+            try{result.InputMute=AudioMute(DataFlow.Capture,null,false);}catch(Exception){}
+            return result;
+        }
 
         private static TextBlock Single(string text, int size, string tone)
         {
@@ -40,50 +61,74 @@ namespace Naro
             return b;
         }
 
-        private static FrameworkElement OutlineIcon(string path)
+        private Button QuickAction(string command, string label, Action click)
         {
-            return new System.Windows.Shapes.Path{
-                Data=Geometry.Parse(path), Stroke=Ui.Brush("Ink"), StrokeThickness=1.4,
-                StrokeLineJoin=PenLineJoin.Round, StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round,
-                Width=16,Height=16, Stretch=Stretch.Uniform, VerticalAlignment=VerticalAlignment.Center
+            string hint=Shortcut(command,"");
+            if(hint.Length>0) label+="   "+hint;
+            var button=Ui.Button(label, click);
+            if (command == "voice") KeepDictationFocus(button);
+            if (command == "shot" || command == "video") AttachCaptureMenu(button, command);
+            if (command == "time") AttachTimerMenu(button);
+            var symbol = Surface.Glyph(command,"KeyInk",20);
+            var scale = new ScaleTransform();
+            symbol.RenderTransformOrigin = new Point(.5,.5);
+            symbol.RenderTransform = scale;
+            button.Content = symbol;
+            Action<bool> highlight = over => {
+                var halo = button.Template.FindName("Halo",button) as Border;
+                if (halo == null) return;
+                double target = over ? 1.09 : 1;
+                EaseKey(halo, UIElement.OpacityProperty, over ? 1 : 0);
+                EaseKey(scale, ScaleTransform.ScaleXProperty, target);
+                EaseKey(scale, ScaleTransform.ScaleYProperty, target);
             };
+            button.MouseEnter += (s,e) => highlight(true);
+            button.MouseLeave += (s,e) => highlight(false);
+            button.Template=(ControlTemplate)Application.Current.FindResource("QuickAction");
+            button.ToolTip=button.ContextMenu == null ? label : label + Environment.NewLine +
+                L.T(command == "time" ? "timer.right.click" : "capture.right.click");
+            button.Height=38;
+            button.Margin=new Thickness(1,0,1,0);
+            button.Padding=new Thickness(0);
+            button.Background=Brushes.Transparent;
+            ToolTipService.SetInitialShowDelay(button,450);
+            ToolTipService.SetBetweenShowDelay(button,0);
+            return button;
+        }
+
+        private void EaseKey(System.Windows.Media.Animation.IAnimatable item, DependencyProperty property, double target)
+        {
+            var owner = (DependencyObject)item;
+            double start = (double)owner.GetValue(property);
+            item.BeginAnimation(property,null);
+            owner.SetValue(property,target);
+            if (!settings.Animate || start == target) return;
+            var animation = new System.Windows.Media.Animation.DoubleAnimation(start,target,TimeSpan.FromMilliseconds(145)) {
+                FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
+                EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
+            };
+            item.BeginAnimation(property,animation);
         }
 
         private UIElement HomePage()
         {
-            clockHome = Single("", 32, "Ink");
+            clockHome = Single("", 39, "Ink");
+            clockHome.FontWeight=FontWeights.SemiBold;
             dateLabel = Single("", 13, "Muted");
-            dateLabel.Margin = new Thickness(12, 16, 0, 0);
-            var quick = Ui.Tiles(2,
-                Small("\uE722",L.T("ui.capture.selected.area"), async () => await RunCapture("shot",false)),
-                Small("\uE714",L.T("ui.start.or.stop.screen.recording"), async () => await RunCapture("video",true)),
-                Small("\uE8C1",L.T("ui.recognize.screen.text"), async () => await RunCapture("ocr",false)),
-                Small("\uE720",L.T("dictation"), async () => await ToggleVoice()),
-                Small("\uE8C8",L.T("clipboard.3"), () => Navigate("work","clipboard",true)),
-                Small("\uE70F",L.T("notes"), () => Navigate("work","notes")),
-                Small("\uE91B",L.T("ui.read.qr.code.and.open.link"), async () => await RunCapture("qr",false)),
-                Small("\uE823",L.T("timer"), () => Navigate("work","time")),
-                Small("\uE701",L.T("ui.connect.or.disconnect.vpn"), async () => await ChangeVpn()),
-                Small("\uE702","Bluetooth", async () => await ChangeBluetooth()));
-            int i = 0;
-            foreach (Button b in quick.Children)
-            {
-                b.Width = 38; b.Height = 37;
-                ((TextBlock)b.Content).SetResourceReference(TextBlock.ForegroundProperty,"Ink");
-                string hint = Shortcut(new[]{"shot","video","ocr","voice","clipboard","notes","qr","time","vpn","bt"}[i++],"");
-                if (hint.Length > 0) b.ToolTip += "   " + hint;
-                System.Windows.Automation.AutomationProperties.SetName(b,b.ToolTip.ToString());
-            }
-            ((Button)quick.Children[6]).Content=OutlineIcon("M1 1H7V7H1Z M11 1H17V7H11Z M1 11H7V17H1Z M11 11H13V13H17V17H15 M11 15V17");
-            ((Button)quick.Children[8]).Content=OutlineIcon("M9 1L16 4V9Q16 14 9 18Q2 14 2 9V4Z M6 9L8 11L12 7");
-            quickTools=quick;
-            var rail = Ui.Card(quick, 5);
-            rail.BorderThickness=new Thickness(1,0,0,0);rail.Padding=new Thickness(9,0,0,0);
-            rail.Margin = new Thickness(8,0,0,8);
-            var top = new DockPanel();
-            DockPanel.SetDock(rail,Dock.Right);
-            top.Children.Add(rail);
-            song = Single("", 14,"Ink");
+            var quick = Ui.Tiles(10,
+                QuickAction("shot",L.T("ui.capture.selected.area"), async () => await RunCapture("shot",false)),
+                QuickAction("video",L.T("ui.start.or.stop.screen.recording"), async () => await RunCapture("video",true)),
+                QuickAction("ocr",L.T("ui.recognize.screen.text"), async () => await RunCapture("ocr",false)),
+                QuickAction("voice",L.T("dictation"), async () => await ToggleVoice()),
+                QuickAction("clipboard",L.T("clipboard.3"), () => Navigate("work","clipboard",true)),
+                QuickAction("notes",L.T("notes"), () => Navigate("work","notes")),
+                QuickAction("qr",L.T("ui.read.qr.code.and.open.link"), async () => await RunCapture("qr",false)),
+                QuickAction("time",L.T("timer"), () => Navigate("work","time")),
+                QuickAction("vpn",L.T("ui.connect.or.disconnect.vpn"), async () => await ChangeVpn()),
+                QuickAction("bt","Bluetooth", async () => await ChangeBluetooth()));
+            var toolbar=quick;
+            toolbar.Margin=new Thickness(0,0,0,10);
+            song = Single("", 15,"Ink");
             artist = Single("",12,"Muted");
             cover = new Border { Width=44, Height=44, CornerRadius=new CornerRadius(10), Margin=new Thickness(0,0,12,0) };
             var row = new DockPanel();
@@ -96,12 +141,12 @@ namespace Naro
             previous = Small("\uE892",L.T("ui.previous.track"),()=>MediaCommand(-1));
             following = Small("\uE893",L.T("ui.next.track"),()=>MediaCommand(1));
             row.Children.Add(Ui.Stack(song,artist));
-            outputName = Single("",11,"Muted");
-            outputName.Margin = new Thickness(4,5,0,0);
+            outputName = Single("",12,"Muted");
+            outputName.Margin = new Thickness(5,0,0,2);
             var audio = new DockPanel();
             var mixer = Small("\uE9E9",L.T("ui.app.volume.mixer"),()=>OpenPath(Path.Combine(Environment.SystemDirectory,"SndVol.exe")));
             var sound = speakerKey=AudioButton(DataFlow.Render);
-            volumePercent = Single("",11,"Ink");
+            volumePercent = Single("",12,"Ink");
             volumePercent.VerticalAlignment = VerticalAlignment.Center;
             volumePercent.Width = 39;
             DockPanel.SetDock(mixer,Dock.Right); audio.Children.Add(mixer);
@@ -113,24 +158,54 @@ namespace Naro
             master = new Slider { Maximum=100, IsMoveToPointEnabled=true, Margin=new Thickness(2,0,9,0) };
             System.Windows.Automation.AutomationProperties.SetName(master,L.T("ui.windows.volume"));
             master.ValueChanged += (s,e) => {
-                if (syncingVolume || device==null || s!=master) return;
+                if (syncingVolume || s!=master) return;
+                audioRevision++;
                 Safe(L.T("ui.volume"),()=> {
+                    if(device==null)using(var endpoints=new MMDeviceEnumerator())
+                        device=endpoints.GetDefaultAudioEndpoint(DataFlow.Render,Role.Multimedia);
                     device.AudioEndpointVolume.MasterVolumeLevelScalar=(float)e.NewValue/100;
                     if(e.NewValue>0) device.AudioEndpointVolume.Mute=false;
                     volumePercent.Text=Math.Round(e.NewValue)+"%";
                 });
             };
             audio.Children.Add(master);
-            top.Children.Add(Ui.Stack(ClockRow(), Ui.Card(Ui.Stack(trackInfo=Ui.Stack(row,TransportBar()),outputName,audio),9)));
-            var page = Ui.Stack(top);
+            previous.Content=Surface.Glyph("previous","Pearl",18);
+            following.Content=Surface.Glyph("next","Pearl",18);
+            mixer.Content=Surface.Glyph("settings","Muted",17);
+            var seek = TransportBar();
+            var controls = new StackPanel { Orientation=Orientation.Horizontal, VerticalAlignment=VerticalAlignment.Center,
+                Children={previous,transport,following,heart} };
+            DockPanel.SetDock(controls,Dock.Right);
+            row.Children.Insert(0,controls);
+            var outputRow=new DockPanel();
+            outputName.VerticalAlignment=VerticalAlignment.Center;
+            outputRow.Children.Add(outputName);
+            trackInfo = Ui.Stack(row,seek);
+            trackInfo.Margin=new Thickness(4,2,4,5);
+            var player=new Border{Padding=new Thickness(9,9,9,4),Child=Ui.Stack(trackInfo,outputRow,audio)};
+            var soundCard = playerCard = Ui.Card(new Grid{Children={CreateSpectrum(),player}},10);
+            soundCard.Padding=new Thickness(0);
+            soundCard.Background=artwork==null ? Ui.Brush("Player") : albumBrush;
+            var page = new DockPanel();
+            var info = ClockRow();
             reminderPreview = Single("",12,"Muted");
-            var reminder = Ui.Card(Ui.Stack(CardTop("\uEA8F",Single(L.T("up.next"),13,"Ink"),
-                Small("\uE72A",L.T("time"),()=>Navigate("work","time"))),reminderPreview),10);
-            if(settings.ShowWeather){
-                reminder.Margin=new Thickness(4,0,0,9);
-                page.Children.Add(Ui.Tiles(2,WeatherCard(),reminder));
-            } else page.Children.Add(reminder);
-            if(settings.Telemetry) page.Children.Add(HardwareCard());
+            reminderPreview.VerticalAlignment=VerticalAlignment.Center;
+            var reminderTitle=homeUpcomingLabel=Single(L.T("up.next"),13,"Ink");
+            reminderTitle.Margin=new Thickness(0,0,14,0);
+            var more=Small("\uE72A",L.T("time"),()=>Navigate("work","time"));
+            more.Content=Surface.Glyph("chevron","Muted",15);
+            homeTimerAction = Ui.Button(L.T("pause"), ToggleActiveTimer, true);
+            homeTimerAction.MinHeight = 26;
+            homeTimerAction.Padding = new Thickness(11,2,11,2);
+            homeTimerAction.Margin = new Thickness(0,0,4,0);
+            homeTimerAction.VerticalAlignment = VerticalAlignment.Center;
+            var reminder=upcomingRow=CardTop("bell",reminderTitle,new StackPanel { Orientation=Orientation.Horizontal, Children={homeTimerAction,more} });
+            reminder.Children.Add(reminderPreview);
+            reminder.Margin=new Thickness(7,0,2,6);
+            var widgets=Ui.Stack(info,toolbar,soundCard,reminder);
+            if(settings.Telemetry) widgets.Children.Add(HardwareCard());
+            DockPanel.SetDock(widgets,Dock.Top);
+            page.Children.Add(widgets);
             page.Children.Add(ShelfPage(true));
             return page;
         }
@@ -140,26 +215,47 @@ namespace Naro
             if (clockHome==null) return;
             clockHome.Text=DateTime.Now.ToString("HH:mm");
             PaintMedia();
-            RefreshAudioKeys(); PaintBattery(ReadBattery());
-            if(master.IsMouseCaptureWithin) return;
-            syncingVolume=true;
-            try {
-                if(DateTime.Now>=deviceCheck){
-                    deviceCheck=DateTime.Now.AddSeconds(4);
-                    if(device!=null) device.Dispose();
-                    device=null;
-                    using(var endpoints=new MMDeviceEnumerator())
-                        device=endpoints.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                    
-                }
-                master.IsEnabled=device!=null;
-                if(device==null) { outputName.Text=L.T("no.audio.output"); return; }
+            PaintBattery(ReadBattery());
+            SampleAudio();
+        }
 
-                if(outputName.ToolTip==null || outputName.Tag!=device){outputName.Text=device.FriendlyName;outputName.ToolTip=outputName.Text;outputName.Tag=device;}
-                master.Value=device.AudioEndpointVolume.MasterVolumeLevelScalar*100;
-                volumePercent.Text=device.AudioEndpointVolume.Mute ? L.T("off.3") : Math.Round(master.Value)+"%";
-            } catch { master.IsEnabled=false; outputName.Text=L.T("audio.output.unavailable"); }
-            finally { syncingVolume=false; }
+        private async void SampleAudio()
+        {
+            if(samplingAudio || master.IsMouseCaptureWithin || quitting)return;
+            int request=audioRevision;
+            samplingAudio=true;
+            AudioSnapshot snapshot;
+            try{snapshot=await System.Threading.Tasks.Task.Run(()=>ReadAudio());}
+            finally{samplingAudio=false;}
+            if(quitting || !expanded || clockHome==null || master.IsMouseCaptureWithin)return;
+            if(request!=audioRevision){SampleAudio();return;}
+            syncingVolume=true;
+            try{
+                PaintAudio(speakerKey,DataFlow.Render,snapshot.OutputMute);
+                PaintAudio(micKey,DataFlow.Capture,snapshot.InputMute);
+                if(device!=null && device.ID!=snapshot.Id)ReleaseEndpoint();
+                if(spectrumDevice!=null && spectrumDevice.ID!=snapshot.Id)StopSpectrum();
+                master.IsEnabled=snapshot.OutputMute.HasValue;
+                outputName.Text=snapshot.Name??L.T("audio.output.unavailable");
+                outputName.ToolTip=snapshot.Name;
+                if(!master.IsEnabled){volumePercent.Text="—";return;}
+                master.Value=snapshot.Volume*100;
+                volumePercent.Text=snapshot.OutputMute.Value?L.T("off.3"):Math.Round(master.Value)+"%";
+            }catch(Exception){
+                StopSpectrum();ReleaseEndpoint();
+                master.IsEnabled=false;outputName.Text=L.T("audio.output.unavailable");
+                volumePercent.Text="—";
+            }finally{syncingVolume=false;}
+        }
+
+        private void ReleaseEndpoint()
+        {
+            var old = device;
+            device = null;
+            if (old == null) return;
+            try { old.Dispose(); }
+            catch (System.Runtime.InteropServices.COMException) { }
+            catch (System.Runtime.InteropServices.InvalidComObjectException) { }
         }
 
     }

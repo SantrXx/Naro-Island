@@ -115,7 +115,7 @@ namespace Naro
             };
         }
         private UIElement DesktopControls(){
-            var label=Ui.Text("…",12,"Accent");
+            var label=Ui.Text("…",12,"AccentInk");
             label.VerticalAlignment=VerticalAlignment.Center;
             brightness=new Slider{Minimum=0,Maximum=100,IsEnabled=false,Margin=new Thickness(10,0,10,0),IsMoveToPointEnabled=true};
             System.Windows.Automation.AutomationProperties.SetName(brightness,L.T("brightness"));

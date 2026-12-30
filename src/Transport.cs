@@ -24,7 +24,10 @@ namespace Naro
         private double startSeconds, duration, position, rate=1;
         private DateTime timelineAt, holdPosition, holdStatus, nextPaint;
         private bool liking;
-        private string likeSource="", sentLike="";
+        private string likeSource="";
+        private bool? trackLiked;
+        private bool readingTrackLike;
+        private DateTime nextTrackLike;
         private readonly Stopwatch transportClock=Stopwatch.StartNew();
         private double sampledAt;
 
@@ -47,14 +50,13 @@ namespace Naro
                 if(s==timeline && timeline.IsEnabled && timeline.IsMouseCaptureWithin) Seek(timeline.Value);
             }),true);
             rail.Children.Add(timeline);
-            var controls=new Grid();
             heart=Small("\uEB51",L.T("like"),Like);
-            heart.HorizontalAlignment=HorizontalAlignment.Right;
-            var buttons=Ui.Row(previous,transport,following);
-            buttons.HorizontalAlignment=HorizontalAlignment.Center;
-            transport.Width=50;
-            controls.Children.Add(buttons); controls.Children.Add(heart);
-            return Ui.Stack(rail,controls);
+            transport.Width=transport.Height=31;
+            transport.Background=Ui.Brush("Pearl");
+            ((TextBlock)transport.Content).Foreground=Ui.Brush("Deep");
+            ((TextBlock)transport.Content).FontSize=14;
+            rail.Margin=new Thickness(0,3,0,0);
+            return rail;
         }
 
         private static string TimeMark(double seconds){
@@ -78,7 +80,7 @@ namespace Naro
         }
 
         private void ReadTimeline(GlobalSystemMediaTransportControlsSessionPlaybackInfo playback,bool changed){
-            if(changed){holdStatus=DateTime.MinValue;isPlaying=playback.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;holdPosition=DateTime.MinValue;seekNumber++;sentLike="";timelineAt=DateTime.MinValue;}
+            if(changed){holdStatus=DateTime.MinValue;isPlaying=playback.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;holdPosition=DateTime.MinValue;seekNumber++;timelineAt=DateTime.MinValue;}
             seekable=playback.Controls.IsPlaybackPositionEnabled;
             rate=playback.PlaybackRate??1;
             if(rate<=0)rate=1;
@@ -118,22 +120,51 @@ namespace Naro
         }
 
         private void PaintHeart(){
-            bool filled=sentLike!="" && sentLike==identity;
+            bool filled=trackLiked==true;
             heart.Content=new System.Windows.Shapes.Path{
                 Data=Geometry.Parse("M9,16 L2,9 C-3,3 4,-2 9,4 C14,-2 21,3 16,9 Z"),
-                Stroke=Ui.Brush(filled?"Accent":"Muted"), StrokeThickness=1.5,
+                StrokeDashArray=trackLiked.HasValue?null:new DoubleCollection{2,1.6},
+                Stroke=Ui.Brush(filled?"AccentInk":"Muted"), StrokeThickness=1.5,
                 Fill=filled ? Ui.Brush("Accent") : Brushes.Transparent, Stretch=Stretch.Uniform,
                 Height=15,Width=17};
             heart.IsEnabled=!liking && media!=null && likeSource!="";
             ToolTipService.SetShowOnDisabled(heart,true);
-            heart.ToolTip=heart.IsEnabled ? (filled?L.T("command.sent.press.again.to.toggle"):L.T("like.2")+likeSource)
-                : L.T("likes.are.available.in.the.yandex");
+            heart.ToolTip=likeSource=="" ? L.T("likes.are.available.in.the.yandex") :
+                L.T(!trackLiked.HasValue?"like.unknown":filled?"like.remove":"like.2")+likeSource;
+            System.Windows.Automation.AutomationProperties.SetName(heart, (string)heart.ToolTip);
+        }
+
+        private async void PollTrackLike()
+        {
+            if (!expanded || cover==null || heart == null || media == null || likeSource == "" ||
+                quitting || liking || readingTrackLike || DateTime.UtcNow < nextTrackLike) return;
+            var track = identity;
+            readingTrackLike = true;
+            try
+            {
+                var state = await Platform.TrackLike(likeSource,mediaTitle, false, () => !quitting && !liking && identity == track);
+                if (!quitting && !liking && identity == track && trackLiked != state)
+                {
+                    trackLiked = state;
+                    if (cover != null && heart != null) PaintHeart();
+                }
+            }
+            finally
+            {
+                readingTrackLike = false;
+                nextTrackLike = track==identity?DateTime.UtcNow.AddSeconds(trackLiked.HasValue?2:4):DateTime.MinValue;
+            }
         }
 
         internal static string MusicClient(string id){
             if(string.IsNullOrEmpty(id))return "";
+            if(id.IndexOf("AppleMusic",StringComparison.OrdinalIgnoreCase)>=0)return "AppleMusic";
+            if(id.IndexOf("YouTube Music",StringComparison.OrdinalIgnoreCase)>=0)return "YouTube Music";
             if(id.IndexOf("spotify",StringComparison.OrdinalIgnoreCase)>=0)return "Spotify";
-            if(id.IndexOf("Яндекс Музыка",StringComparison.OrdinalIgnoreCase)>=0 || id.IndexOf("YandexMusic",StringComparison.OrdinalIgnoreCase)>=0)return "Яндекс Музыка";
+            if(id.IndexOf("Яндекс Музыка",StringComparison.OrdinalIgnoreCase)>=0 ||
+               id.IndexOf("Яндекс.Музыка",StringComparison.OrdinalIgnoreCase)>=0 ||
+               id.IndexOf("Yandex Music",StringComparison.OrdinalIgnoreCase)>=0 ||
+               id.IndexOf("YandexMusic",StringComparison.OrdinalIgnoreCase)>=0)return "Яндекс Музыка";
             return "";
         }
 
@@ -145,9 +176,20 @@ namespace Naro
             try{
                 var info=await WinRt.Wait<GlobalSystemMediaTransportControlsSessionMediaProperties>(media.TryGetMediaPropertiesAsync());
                 if(quitting || key!=identity || info.Title!=mediaTitle || source!=likeSource)return;
-                if (!await Platform.SendLike(source, () => !quitting && key == identity)) throw new InvalidOperationException();
-                if (key == identity && source == "Spotify") sentLike = sentLike == key ? "" : key;
-                SetStatus(L.T("command.sent") + source);
+                Func<bool> current=()=>!quitting && key==identity && source==likeSource;
+                bool? state;
+                if(source=="Spotify"){
+                    var before=trackLiked;
+                    if(!await Platform.SendLike(source,current))throw new InvalidOperationException();
+                    await Task.Delay(350);
+                    state=await Platform.TrackLike(source,info.Title,false,current);
+                    if(state==before)state=null;
+                }else state=await Platform.TrackLike(source,info.Title,true,current);
+                if(!current())return;
+                trackLiked=state;
+                nextTrackLike=DateTime.UtcNow.AddSeconds(1);
+                SetStatus(!state.HasValue ? (source=="Spotify"?L.T("command.sent")+source:L.T(source=="Яндекс Музыка"?"like.unconfirmed":"open.the.player.and.try.again")) :
+                    L.T(state.Value?"like.added":"like.removed")+source);
             }catch(Exception){SetStatus(L.T("open.the.player.and.try.again"));}
             finally{liking=false;if(cover!=null)PaintHeart();}
         }
@@ -156,7 +198,7 @@ namespace Naro
     internal static partial class Platform
     {
         [DllImport("user32.dll")]private static extern bool SetForegroundWindow(IntPtr hwnd);
-        [DllImport("user32.dll")]private static extern bool IsIconic(IntPtr hwnd);
+        [DllImport("user32.dll")]internal static extern bool IsIconic(IntPtr hwnd);
         [DllImport("user32.dll")]private static extern uint SendInput(uint count,KeyInput[] input,int size);
         [StructLayout(LayoutKind.Explicit,Size=40)]
         private struct KeyInput{
@@ -186,8 +228,7 @@ namespace Naro
 
         internal static async Task<bool> SendLike(string source, Func<bool> isCurrentTrack)
         {
-            bool yandex = source == "Яндекс Музыка";
-            if (!yandex && source != "Spotify") return false;
+            if (source != "Spotify") return false;
             using (var app = FindMusicWindow(source))
             {
                 if (app == null || Keyboard.Modifiers != ModifierKeys.None) return false;
@@ -203,13 +244,7 @@ namespace Naro
                     if (GetForegroundWindow() != window || Keyboard.Modifiers != ModifierKeys.None || !isCurrentTrack())
                         return false;
 
-                    // Yandex Music binds the physical KeyF code. Send a real F key stroke
-                    // to the foreground window so Chromium receives the keyboard event.
-                    var events = yandex ? new[]
-                    {
-                        new KeyInput { Type = 1, Scan = 0x21, Flags = 8 },
-                        new KeyInput { Type = 1, Scan = 0x21, Flags = 8 | 2 }
-                    } : new[]
+                    var events = new[]
                     {
                         new KeyInput { Type = 1, Virtual = 0x12 },
                         new KeyInput { Type = 1, Virtual = 0x10 },

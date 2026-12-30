@@ -28,11 +28,20 @@ namespace Naro
         }
 
         private readonly HttpClient http;
+        private readonly HttpClient transcription;
+        private readonly HttpClient localTranscription;
 
         public NetworkServices(HttpMessageHandler handler = null)
         {
-            http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(35) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("Naro/2.0");
+            var transport = handler ?? new HttpClientHandler { AllowAutoRedirect = false };
+            http = new HttpClient(transport) { Timeout = TimeSpan.FromSeconds(35) };
+            transcription = new HttpClient(transport, false) { Timeout = TimeSpan.FromMinutes(5) };
+            localTranscription = handler == null
+                ? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+                : new HttpClient(transport, false);
+            localTranscription.Timeout = transcription.Timeout;
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("Naro/1.0");
+            transcription.DefaultRequestHeaders.UserAgent.ParseAdd("Naro/1.0");
         }
 
         private static Dictionary<string, object> Json(string text)
@@ -47,23 +56,40 @@ namespace Naro
         public static Uri TranscriptionUri(string value)
         {
             Uri uri;
-            if (!Uri.TryCreate(value, UriKind.Absolute, out uri) || uri.Scheme != "https" ||
+            if (!Uri.TryCreate(value, UriKind.Absolute, out uri) ||
+                (uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback)) ||
                 !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
-                throw new ArgumentException(L.T("enter.an.https.api.url.with"));
+                throw new ArgumentException(L.T("dictation.invalid.endpoint"));
+            string path = uri.AbsolutePath.TrimEnd('/');
+            if (path.EndsWith("/audio/transcriptions", StringComparison.OrdinalIgnoreCase) ||
+                (uri.IsLoopback && path.EndsWith("/inference", StringComparison.OrdinalIgnoreCase)))
+                return new Uri(uri.AbsoluteUri.TrimEnd('/'));
             return new Uri(uri.AbsoluteUri.TrimEnd('/') + "/audio/transcriptions");
+        }
+
+        public static bool CanTranscribe(Settings settings)
+        {
+            return TranscriptionUri(settings.ApiBase).IsLoopback || !string.IsNullOrWhiteSpace(settings.ReadKey());
         }
 
         public async Task<string> Transcribe(string wav, Settings settings)
         {
-            string key = settings.ReadKey();
-            if (string.IsNullOrWhiteSpace(key))
-                throw new InvalidOperationException(L.T("add.an.api.key.in.dictation"));
             Uri uri = TranscriptionUri(settings.ApiBase);
+            string key = uri.IsLoopback ? "" : settings.ReadKey();
+            if (!uri.IsLoopback && string.IsNullOrWhiteSpace(key))
+                throw new InvalidOperationException(L.T("add.an.api.key.in.dictation"));
+            try { return await SubmitTranscription(wav, settings, uri, key); }
+            catch (TaskCanceledException error) { throw new TimeoutException(L.T("dictation.timeout"), error); }
+            catch (HttpRequestException error) { throw new IOException(L.T("dictation.connection"), error); }
+        }
+
+        private async Task<string> SubmitTranscription(string wav, Settings settings, Uri uri, string key)
+        {
             using (var request = new HttpRequestMessage(HttpMethod.Post, uri))
             using (var multipart = new MultipartFormDataContent())
             using (var audio = new StreamContent(File.OpenRead(wav)))
             {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+                if (!string.IsNullOrWhiteSpace(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
                 audio.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
                 multipart.Add(audio, "file", Path.GetFileName(wav));
                 multipart.Add(new StringContent(settings.VoiceModel), "model");
@@ -71,13 +97,17 @@ namespace Naro
                 if (!string.IsNullOrWhiteSpace(settings.VoiceLanguage))
                     multipart.Add(new StringContent(settings.VoiceLanguage), "language");
                 request.Content = multipart;
-                using (HttpResponseMessage response = await http.SendAsync(request))
+                using (HttpResponseMessage response = await (uri.IsLoopback ? localTranscription : transcription).SendAsync(request))
                 {
                     if (!response.IsSuccessStatusCode)
                     {
-                        string hint = (int)response.StatusCode == 401 ? L.T("check.your.api.key") :
-                            (int)response.StatusCode == 429 ? L.T("check.your.api.limits.and.balance") : "";
-                        throw new InvalidOperationException(L.T("transcription.http", (int)response.StatusCode, hint));
+                        int status = (int)response.StatusCode;
+                        string hint = status == 401 || status == 403 ? L.T("check.your.api.key") :
+                            status == 429 ? L.T("check.your.api.limits.and.balance") :
+                            status == 404 ? L.T("dictation.check.endpoint") :
+                            status == 400 || status == 422 ? L.T("dictation.check.audio.model") :
+                            status == 413 ? L.T("dictation.file.too.large") : "";
+                        throw new InvalidOperationException(L.T("transcription.http", status, hint));
                     }
                     object text;
                     if (Json(await response.Content.ReadAsStringAsync()).TryGetValue("text", out text) && text is string)
@@ -104,14 +134,26 @@ namespace Naro
                 "https://api.open-meteo.com/v1/forecast?latitude={0}&longitude={1}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
                 place["latitude"], place["longitude"]);
             var forecast = (Dictionary<string, object>)Json(await http.GetStringAsync(query))["current"];
+            int code=Convert.ToInt32(forecast["weather_code"], invariant);
+            double feels=Convert.ToDouble(forecast["apparent_temperature"], invariant);
+            double wind=Convert.ToDouble(forecast["wind_speed_10m"], invariant);
             return new[]
             {
                 label,
                 L.T("weather.temp", Convert.ToDouble(forecast["temperature_2m"], invariant)),
-                L.T("weather.details", WeatherCode(Convert.ToInt32(forecast["weather_code"], invariant)),
-                    Convert.ToDouble(forecast["apparent_temperature"], invariant),
-                    Convert.ToDouble(forecast["wind_speed_10m"], invariant))
+                L.T("weather.details", WeatherCode(code), feels, wind),
+                WeatherSymbol(code),
+                L.T("weather.compact", WeatherCode(code), feels, wind)
             };
+        }
+
+        private static string WeatherSymbol(int code)
+        {
+            if (code==0) return "sun";
+            if (code<=3) return "cloud";
+            if (code<=48) return "fog";
+            if (code<=67 || (code>=80 && code<=82)) return "rain";
+            return code<=86 ? "snow" : "storm";
         }
 
         private static string WeatherCode(int code)
@@ -200,7 +242,7 @@ namespace Naro
             }
         }
 
-        public void Dispose() { http.Dispose(); }
+        public void Dispose() { localTranscription.Dispose(); transcription.Dispose(); http.Dispose(); }
     }
 
     internal sealed class VoiceRecorder : IDisposable
@@ -245,8 +287,10 @@ namespace Naro
         [DllImport("winmm.dll")] private static extern uint waveInClose(IntPtr device);
         [DllImport("winmm.dll", CharSet = CharSet.Unicode)] private static extern uint waveInGetErrorText(uint code, StringBuilder text, uint capacity);
 
-        public VoiceRecorder(string path)
+        private readonly Action<byte[]> samples;
+        public VoiceRecorder(string path,Action<byte[]> stream=null)
         {
+            samples=stream;
             Completion = Task.Run(() => Record(path, stop.Token));
         }
 
@@ -265,7 +309,7 @@ namespace Naro
             throw new InvalidOperationException(L.T("microphone.3") + text + " (" + code + ")");
         }
 
-        private static int Copy(Buffer buffer, byte[] block, BinaryWriter writer, int remaining)
+        private int Copy(Buffer buffer, byte[] block, BinaryWriter writer, int remaining)
         {
             var header = (WaveHeader)Marshal.PtrToStructure(buffer.Header, typeof(WaveHeader));
             int count = Math.Min(remaining, (int)header.Recorded) & ~1;
@@ -273,11 +317,12 @@ namespace Naro
             {
                 Marshal.Copy(buffer.Data, block, 0, count);
                 writer.Write(block, 0, count);
+                if(samples!=null){var chunk=new byte[count];System.Buffer.BlockCopy(block,0,chunk,0,count);samples(chunk);}
             }
             return count;
         }
 
-        private static string Record(string path, CancellationToken token)
+        private string Record(string path, CancellationToken token)
         {
             var format = new WaveFormat { Format = 1, Channels = 1, Rate = SampleRate, BytesPerSecond = BytesPerSecond, Align = 2, Bits = 16 };
             IntPtr device;
@@ -566,7 +611,14 @@ namespace Naro
         public void Remove(ShelfItem item)
         {
             string parent = Path.GetDirectoryName(PathOf(item));
-            if (Directory.Exists(parent)) Directory.Delete(parent, true);
+            if (!Directory.Exists(parent)) return;
+            if ((File.GetAttributes(root)&FileAttributes.ReparsePoint)!=0 ||
+                (File.GetAttributes(parent)&FileAttributes.ReparsePoint)!=0)
+                throw new IOException(L.T("symbolic.links.and.online.only.files"));
+            string copy=PathOf(item);
+            if (Directory.Exists(copy)) Directory.Delete(copy,true);
+            else if(File.Exists(copy)) File.Delete(copy);
+            if(!Directory.EnumerateFileSystemEntries(parent).Any()) Directory.Delete(parent);
         }
     }
 }

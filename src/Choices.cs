@@ -49,46 +49,35 @@ namespace Naro
             return row;
         }
 
+        private string AccentHex(){
+            var hex=accent.Text.Trim();
+            if(hex.Length==6)hex="#"+hex;
+            return System.Text.RegularExpressions.Regex.IsMatch(hex,"^#[0-9a-fA-F]{6}$")?hex.ToUpperInvariant():null;
+        }
+
         private Panel Palette(){
             var colors=new[]{"#BAAAFF","#9DBBFF","#8BDFFF","#84E7E1","#A2E3CA","#BAE89C",
                 "#FFE296","#FFB685","#FF998E","#FFABC6","#EAACFF","#F4F4F6"};
             var palette=new WrapPanel();
             var preview=new Border{Width=34,Height=30,CornerRadius=new CornerRadius(8),Margin=new Thickness(0,0,9,6)};
             var custom=Ui.Stack();
-            var channels=new Slider[3];
-            bool syncing=false;
-            for(int i=0;i<3;i++){
-                var slider=channels[i]=new Slider{Minimum=0,Maximum=255,IsSnapToTickEnabled=true,TickFrequency=1,IsMoveToPointEnabled=true};
-                string name=new[]{L.T("red"),L.T("green"),L.T("blue")}[i];
-                AutomationProperties.SetName(slider,name);
-                var title=Ui.Text(name,12,"Muted");title.Width=75;
-                var value=Ui.Text("",12);value.Width=32;value.TextAlignment=TextAlignment.Right;
-                var track=new DockPanel{Margin=new Thickness(0,3,0,5)};
-                DockPanel.SetDock(value,Dock.Right);
-                track.Children.Add(value);track.Children.Add(title);track.Children.Add(slider);
-                custom.Children.Add(track);
-                slider.ValueChanged+=(s,e)=>{
-                    value.Text=slider.Value.ToString("0");
-                    if(!syncing)accent.Text="#"+string.Concat(channels.Select(c=>((int)c.Value).ToString("X2")));
-                };
-                value.Text="0";
-            }
+            var field=new ColorField();
+            custom.Children.Add(field);
+            field.Picked=hex=>accent.Text=hex;
             foreach(var hex in colors){
                 var button=Ui.Button(hex,()=>accent.Text=hex);
-                button.Padding=new Thickness(0);button.Width=34;button.MinHeight=31;
+                button.Padding=new Thickness(0);button.Width=29;button.MinHeight=27;
                 button.ToolTip=hex;button.Margin=new Thickness(0,1,5,6);
                 button.Background=new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
                 button.Foreground=Brushes.Black;button.Content="";
                 palette.Children.Add(button);
             }
             Action refresh=()=>{
-                if(!System.Text.RegularExpressions.Regex.IsMatch(accent.Text,@"^#[0-9a-fA-F]{6}$"))return;
-                var color=(Color)ColorConverter.ConvertFromString(accent.Text);
-                preview.Background=new SolidColorBrush(NaroWindow.VisibleAccent(color));
-                syncing=true;
-                channels[0].Value=color.R;channels[1].Value=color.G;channels[2].Value=color.B;
-                syncing=false;
-                foreach(Button b in palette.Children)b.Content=string.Equals((string)b.ToolTip,accent.Text,StringComparison.OrdinalIgnoreCase)?
+                string code=AccentHex();if(code==null)return;
+                var color=(Color)ColorConverter.ConvertFromString(code);
+                preview.Background=new SolidColorBrush(color);
+                field.Read(color);
+                foreach(Button b in palette.Children)b.Content=string.Equals((string)b.ToolTip,code,StringComparison.OrdinalIgnoreCase)?
                     new TextBlock{Text="✓",Foreground=Brushes.Black,FontWeight=FontWeights.Bold}:null;
             };
             accent.TextChanged+=(s,e)=>refresh();

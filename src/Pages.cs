@@ -44,31 +44,57 @@ namespace Naro
         private sealed class MonitorView
         {
             public TextBlock Value;
-            public Border Track;
-            public Border Fill;
+            public System.Windows.Shapes.Path Arc;
+            public int Last = -2;
+
+            public void Paint(double percent, bool animate)
+            {
+                int next = percent < 0 ? -1 : Math.Min(100, (int)Math.Round(percent));
+                if (Last == next) return;
+                int previous = Last;
+                Last = next;
+                Value.Text = next < 0 ? "—" : next + "%";
+                double start = Arc.StrokeDashOffset;
+                double end = RingLength * (1 - Math.Max(0, next) / 100.0);
+                Arc.BeginAnimation(System.Windows.Shapes.Shape.StrokeDashOffsetProperty, null);
+                Arc.StrokeDashOffset = end;
+                Arc.Visibility = next <= 0 ? Visibility.Hidden : Visibility.Visible;
+                if (animate && previous >= 0 && next > 0)
+                    Arc.BeginAnimation(System.Windows.Shapes.Shape.StrokeDashOffsetProperty,
+                        new System.Windows.Media.Animation.DoubleAnimation(start, end, TimeSpan.FromMilliseconds(320)) {
+                            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut },
+                            FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop });
+            }
+            public const double RingLength = 2 * Math.PI * 14 / 3.5;
         }
 
         private void Render()
         {
             brightness=null; internet=themeButton=null;
             pingButton=speedButton=null;
-            timerAction = watchAction = videoArea = openResult = copyResult = pinResult = null;
-            clockHome = clipState = null; cover = null;
+            timerAction = watchAction = videoArea = openResult = copyResult = null;
+            paintResult = null;
+            workKeys = null;
+            homeTimerAction = null;
+            homeUpcomingLabel = null;
+            recordCaption = null;
+            clockHome = clipState = null; cover = null; playerCard=null;
             renderedWork = currentPage == "work" ? workPage : null;
             timerEntry = searchEntry = null;
             dropOnShelf=null;
             shelfList = recents = activityList = reminderList = null;
             resultBox = null;
-            videoButton = voiceButton = null;
+            videoButton = voiceButton = voiceTrigger = null;
             weatherLabel = weatherTemp = weatherDetails = pingLabel = speedLabel = layoutLabel = vpnLabel =
                 bluetoothLabel = timerLabel = stopwatchLabel = dateLabel = reminderPreview = null;
 
             monitors.Clear();
+            MoveTab(true);
             tabs.Children.Clear();
-            tabs.Children.Add(Ui.Tab("\uE80F", L.T("overview"), currentPage == "home", () => Navigate("home", null)));
-            tabs.Children.Add(Ui.Tab("\uE722", L.T("capture"), currentPage == "capture", () => Navigate("capture", null)));
-            tabs.Children.Add(Ui.Tab("\uE8B7", L.T("workspace"), currentPage == "work", () => Navigate("work", null)));
-            tabs.Children.Add(Ui.Tab("\uE770", L.T("system"), currentPage == "system", () => Navigate("system", null)));
+            tabs.Children.Add(Ui.Tab("home", L.T("overview"), currentPage == "home", () => Navigate("home", null)));
+            tabs.Children.Add(Ui.Tab("shot", L.T("capture"), currentPage == "capture", () => Navigate("capture", null)));
+            tabs.Children.Add(Ui.Tab("work", L.T("workspace"), currentPage == "work", () => Navigate("work", null)));
+            tabs.Children.Add(Ui.Tab("system", L.T("system"), currentPage == "system", () => Navigate("system", null)));
             switch (currentPage)
             {
                 case "capture": content.Content = CapturePage(); break;
@@ -83,31 +109,44 @@ namespace Naro
             RefreshLabels();
         }
 
-        private Border WeatherCard()
+        private Border weatherIcon;
+        private void UpdateWeatherIcon()
         {
-            weatherLabel = Ui.Text(settings.City ?? "", 13, "Ink", true);
-            weatherLabel.TextTrimming = TextTrimming.CharacterEllipsis;
-            weatherLabel.TextWrapping = TextWrapping.NoWrap;
-            weatherTemp = Ui.Text("— °C", 18, "Accent", true);
-            weatherTemp.Margin = new Thickness(0, 5, 0, 0);
-            weatherDetails = Ui.Text("", 11.5, "Muted");
-            weatherDetails.TextTrimming = TextTrimming.CharacterEllipsis;
-            weatherDetails.MaxHeight = 16;
-            var refresh = Ui.IconButton("\uE72C", L.T("refresh.weather"), async () => await RefreshWeather());
-            refresh.Width = 29;
-            refresh.MinHeight = 27;
-            refresh.Margin = new Thickness(0);
-            var card = Ui.Card(Ui.Stack(CardTop("\uE706", weatherLabel, refresh), weatherTemp, weatherDetails), 12);
-            card.Margin = new Thickness(0, 0, 4, 9);
+            var key = weather==null || weather.Length<4 ? null : weather[3];
+            if (key == (string)weatherIcon.Tag) return;
+            weatherIcon.Tag=key;
+            weatherIcon.Child=key==null ? null : Surface.Glyph(key,"KeyInk",24);
+        }
+
+        private UIElement WeatherCard()
+        {
+            weatherLabel = Single(settings.City ?? "",13,"Ink");
+            weatherTemp = Single("— °C",23,"Ink");
+            weatherDetails = Single("",12,"Muted");
+            weatherDetails.Foreground=Ui.Brush("Pearl");
+            weatherDetails.Margin=new Thickness(0,4,0,0);
+            weatherDetails.TextAlignment=weatherLabel.TextAlignment=TextAlignment.Right;
+            weatherLabel.VerticalAlignment=VerticalAlignment.Center;
+            var refresh = Small("\uE72C", L.T("refresh.weather"), async () => await RefreshWeather());
+            refresh.Margin=new Thickness(4,0,0,0);
+            DockPanel.SetDock(refresh,Dock.Right);
+            DockPanel.SetDock(weatherTemp,Dock.Right);
+            weatherIcon=new Border { Margin=new Thickness(9,0,0,0), VerticalAlignment=VerticalAlignment.Center };
+            weatherTemp.Margin=new Thickness(6,0,0,0);
+            DockPanel.SetDock(weatherIcon,Dock.Right);
+            var line=new DockPanel { Children={refresh,weatherTemp,weatherIcon,weatherLabel} };
+            var card=Ui.Stack(line,weatherDetails);
+            card.VerticalAlignment=VerticalAlignment.Center;
+            card.Margin=new Thickness(0,3,7,0);
             if (!testMode && weather == null && !weatherPending && (DateTime.Now - lastWeather).TotalMinutes > 15)
                 Dispatcher.BeginInvoke(new Action(async () => await RefreshWeather()));
             return card;
         }
 
-        private static DockPanel CardTop(string icon, TextBlock caption, Button action)
+        private static DockPanel CardTop(string icon, TextBlock caption, FrameworkElement action)
         {
             var row = new DockPanel();
-            var glyph = Ui.Icon(icon, "Accent", 15);
+            var glyph = Surface.Glyph(icon,"KeyInk",18);
             glyph.Margin = new Thickness(0, 0, 8, 0);
             caption.VerticalAlignment = VerticalAlignment.Center;
             DockPanel.SetDock(action, Dock.Right);
@@ -128,34 +167,33 @@ namespace Naro
                 return Ui.Card(stack);
             }
             var grid = new UniformGrid { Columns = 3 };
-            foreach (string name in new[] { L.T("cpu"), L.T("gpu"), L.T("memory") })
+            var labels = settings.Width<510
+                ? new[]{L.T("usage.compact.cpu"),L.T("usage.compact.gpu"),L.T("usage.compact.ram")}
+                : new[]{L.T("cpu"),L.T("gpu"),L.T("usage.memory")};
+            foreach (string name in labels)
             {
-                var cell = Ui.Stack(new Viewbox{StretchDirection=StretchDirection.DownOnly,HorizontalAlignment=HorizontalAlignment.Left,Height=17,Child=Ui.Text(name, 12, "Muted", true)});
-                cell.Margin = new Thickness(0, 0, 9, 0);
-                var value = Ui.Text("—", 13, "Ink", true);
-                cell.Children.Add(value);
-                var fill = new Border
-                {
-                    CornerRadius = new CornerRadius(2), Background = Ui.Brush(name == L.T("gpu") ? "Mint" : "Accent"),
-                    HorizontalAlignment = HorizontalAlignment.Left, Width = 0
-                };
-                var track = new Border
-                {
-                    Background = Ui.Brush("Raised"), Child = fill, Margin = new Thickness(0, 5, 0, 0),
-                    Height = 4, CornerRadius = new CornerRadius(2)
-                };
-                track.ToolTip = L.T("current.usage");
-                int idx = monitors.Count;
-                track.SizeChanged += (s, e) => { if (idx < metrics.Length) fill.Width = Math.Max(0, metrics[idx] * track.ActualWidth / 100); };
-                cell.Children.Add(track);
-                monitors.Add(new MonitorView { Value = value, Track = track, Fill = fill });
+                string tone="AccentInk";
+                var value=Single("—",16,"Ink");
+                var arc=new System.Windows.Shapes.Path { Stroke=Ui.Brush(tone), StrokeThickness=3.5,
+                    Data = new EllipseGeometry(new Point(16,16), 14, 14),
+                    StrokeDashArray = new DoubleCollection { MonitorView.RingLength, MonitorView.RingLength },
+                    StrokeDashOffset = MonitorView.RingLength, StrokeDashCap = PenLineCap.Round,
+                    RenderTransform = new RotateTransform(-90,16,16),
+                    StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round };
+                var ring=new Grid { Width=32, Height=32, Margin=new Thickness(0,0,9,0), ToolTip=L.T("current.usage"),
+                    Children={new System.Windows.Shapes.Ellipse {Stroke=Ui.Brush(tone), Opacity=.18, StrokeThickness=3.5},arc} };
+                var caption=Single(name,12,"Muted");
+                var cell=new DockPanel { Margin=new Thickness(0,0,4,0), Children={ring,Ui.Stack(caption,value)} };
+                monitors.Add(new MonitorView { Value=value, Arc=arc });
                 grid.Children.Add(cell);
             }
             hudKey=Small("\uE9D9",L.T("fps.enable.access"),() => ToggleHud(true));
             PaintHudKey();
             DockPanel.SetDock(hudKey,Dock.Right);
             stack.Children.Add(new DockPanel{Children={hudKey,grid}});
-            return Ui.Card(stack,8);
+            var hardwareCard=Ui.Card(stack,12);
+            hardwareCard.Padding=new Thickness(14,8,8,8);
+            return hardwareCard;
         }
 
         private UIElement CapturePage()
@@ -169,35 +207,34 @@ namespace Naro
                     availability+=L.T("choose.an.available.language.in.capture");
             }catch{availability+=L.T("windows.ocr.is.unavailable");}
             if(!VoiceRecorder.SupportsDictation())availability+=L.T("check.your.microphone.in.windows.sound");
-            videoButton = Ui.Button(L.T("record.full.screen"), async () => await RunCapture("video", true), true);
+            videoButton = CaptureKey("video", L.T("record.full.screen"), true);
+            videoArea = CaptureKey("videoArea", L.T("record.area"), false);
             voiceButton = Ui.Button(L.T("dictation"), async () => await ToggleVoice(), true);
-            resultBox = Ui.Editor(captureResult, L.T("capture.result"), 86);
-            resultBox.IsReadOnly = true;
-            resultBox.Tag = L.T("text.or.a.recording.path.will");
+            KeepDictationFocus(voiceButton);
+            voiceButton.ToolTip = L.T("dictation") + "   " + KeyLabel("voice");
+            var ocr = Ui.Button(L.T("text"),async()=>await RunCapture("ocr",false));
+            ocr.ToolTip = L.T("text.from.area") + "   " + KeyLabel("ocr");
+            var qr = Ui.Button(L.T("qr.code"),async()=>await RunCapture("qr",false));
+            qr.ToolTip = L.T("ui.read.qr.code.and.open.link") + "   " + KeyLabel("qr");
+            var recognition=Ui.Tiles(5,ocr,qr,Ui.Button(L.T("qr.make"),()=>QrWindow(null)),voiceButton,Ui.Button("WAV",async()=>await RetryVoice()));
+            foreach(Button action in recognition.Children){
+                action.Padding=new Thickness(2,5,2,5);
+                action.Margin=new Thickness(2,0,2,6);
+                if(settings.Width<500)action.FontSize=12;
+            }
+            string shotInfo = settings.SaveShots ? "PNG" : L.T("clipboard.3");
+            if (settings.ShotDelay > 0) shotInfo += "  ·  " + L.T("capture.delay", settings.ShotDelay);
             return Ui.Stack(
                 Ui.Tiles(2,
-                    Ui.Card(Ui.Stack(Ui.Caption("\uE722",L.T("snapshot")),
-                        Ui.Button(L.T("select.area"), async () => await RunCapture("shot",false),true),
-                        Ui.Button(L.T("full.screen"), async () => await RunCapture("shot",true))),10),
-                    Ui.Card(Ui.Stack(Ui.Caption("\uE714",L.T("video")),videoButton,
-                        videoArea=Ui.Button(L.T("record.area"),async()=>await RunCapture("video",false))),10)),
-                Ui.Card(Ui.Stack(Ui.Caption("\uE8C1",L.T("recognition")),
-                    Ui.Tiles(4,Ui.Button(L.T("text"),async()=>await RunCapture("ocr",false)),
-                        Ui.Button(L.T("qr.code"),async()=>await RunCapture("qr",false)),voiceButton,
-                        Ui.Button("WAV",async()=>await RetryVoice())),
-                    Ui.Hint(availability+(string.IsNullOrEmpty(settings.ProtectedKey)?L.T("dictation.saves.a.wav.file.add"):L.T("dictation.sends.audio.to.the.selected")))),10),
-                Ui.Card(Ui.Stack(CardTop("\uE8C8",Ui.Heading(L.T("latest.result"), 14), Small("\uED25",L.T("recordings.folder"),OpenOutput)), resultBox,
-                    Ui.Row(copyResult = Ui.Button(L.T("copy.text"), async () =>
-                    {
-                        var image = captureImage;
-                        if (image != null)
-                        {
-                            if (await WriteClipboard(() => Clipboard.SetImage(image))) SetStatus(L.T("screenshot.copied.to.the.clipboard"));
-                        }
-                        else if (!string.IsNullOrWhiteSpace(captureResult)) await CopyText(captureResult);
-                    }),
-                    openResult = Ui.Button(L.T("open.file"), () => { if (!string.IsNullOrEmpty(capturePath)) OpenPath(capturePath); }),
-                    pinResult = Ui.Button(L.T("screenshot.pin"), async () => await PinScreenshot(captureImage, capturePath))))));
+                    CaptureGroup("shot", L.T("snapshot"), shotInfo,
+                        CaptureKey("shot", L.T("select.area"), true),
+                        CaptureKey("shotFull", L.T("full.screen"), false)),
+                    CaptureGroup("video", L.T("video"), settings.Format + "  ·  " + settings.Fps + " FPS", videoButton, videoArea)),
+                RecordingOptions(),
+                Ui.Card(Ui.Stack(Ui.Caption("ocr",L.T("recognition")),
+                    recognition,
+                    new TextBlock{Text=availability,TextWrapping=TextWrapping.Wrap,Foreground=Ui.Brush("Muted"),FontSize=12,Visibility=availability==""?Visibility.Collapsed:Visibility.Visible}),10),
+                CaptureResults());
         }
 
         private UIElement WorkPage()
@@ -207,7 +244,8 @@ namespace Naro
                 Ui.Button(L.T("editor"), () => Navigate("work", "edit"), workPage == "edit"),
                 Ui.Button(L.T("clipboard.3"), () => Navigate("work", "clipboard"), workPage == "clipboard"),
                 Ui.Button(L.T("shelf"), () => Navigate("work", "shelf"), workPage == "shelf"),
-                Ui.Button(L.T("time"), () => Navigate("work", "time"), workPage == "time"));
+                Ui.Button(L.T("time"), () => Navigate("work", "time"), workPage == "time"),
+                Ui.Button(L.T("tools"),()=>Navigate("work","tools"),workPage=="tools"));
             UIElement body;
             switch (workPage)
             {
@@ -215,74 +253,146 @@ namespace Naro
                 case "clipboard": body = ClipboardPage(); break;
                 case "shelf": body = ShelfPage(); break;
                 case "time": body = TimePage(); break;
+                case "tools": body=ToolsPage();break;
                 default: body = NotesPage(); break;
             }
             return Ui.Stack(sub, body);
         }
 
+        private Action<KeyEventArgs> workKeys;
+
         private UIElement NotesPage()
         {
-            var noteList = Ui.List(data.Notes.ToArray(), L.T("notes"), 95);
+            var noteList = Ui.List(new Note[0], L.T("notes"), 88);
             noteList.DisplayMemberPath = "DisplayTitle";
+            var filter = Ui.Entry("", L.T("notes.find"));
+            filter.Tag = L.T("notes.find.hint");
+            filter.Margin = new Thickness(0,0,0,7);
             var title = Ui.Entry("", L.T("note.title"));
             title.MaxLength = 180; title.Tag = L.T("title");
-            var editor = Ui.Editor("", L.T("note.text"), 191);
+            var editor = Ui.Editor("", L.T("note.text"), 172);
             editor.Tag = L.T("start.writing");
             ConfigureEditor(editor);
             editor.MaxLength = 250000;
             bool updating = false;
+            Note current = null;
+            var toggle = ToolIcon("pin", L.T("notes.pin"), () => {});
+            var stats = Single("", 11, "Muted");
+            stats.Margin = new Thickness(9, 0, 0, 5);
             Action load = () =>
             {
-                updating = true;
                 var note = (Note)noteList.SelectedItem;
-                title.Text = note == null ? "" : note.Title ?? "";
-                editor.Text = note == null ? "" : note.Text ?? "";
-                if (note != null && data.SelectedNote != noteList.SelectedIndex)
+                bool pinned = note != null && note.Pinned;
+                toggle.IsEnabled = note != null;
+                toggle.Content = Surface.Glyph(pinned ? "pinned" : "pin", pinned ? "AccentInk" : "Muted", 17);
+                toggle.ToolTip = L.T(pinned ? "notes.unpin" : "notes.pin");
+                System.Windows.Automation.AutomationProperties.SetName(toggle, (string)toggle.ToolTip);
+                editor.IsEnabled = title.IsEnabled = note != null || string.IsNullOrWhiteSpace(filter.Text);
+                if (note != current)
                 {
-                    data.SelectedNote = noteList.SelectedIndex;
-                    Changed();
-                }
-                updating = false;
-            };
-            noteList.SelectionChanged += (s, e) => { if (!updating) load(); };
-            TextChangedEventHandler edit = (s, e) =>
-            {
-                if (updating) return;
-                var note = noteList.SelectedItem as Note;
-                if (note == null)
-                {
+                    current = note;
                     updating = true;
-                    note = new Note();
-                    data.Notes.Insert(0, note);
-                    noteList.ItemsSource = data.Notes.ToArray();
-                    data.SelectedNote = noteList.SelectedIndex = 0;
+                    title.Text = note == null ? "" : note.Title ?? "";
+                    editor.Text = note == null ? "" : note.Text ?? "";
+                    title.CaretIndex = editor.CaretIndex = 0;
+                    editor.ScrollToHome();
                     updating = false;
                 }
-                note.Title = title.Text;
-                note.Text = editor.Text;
+                stats.Text = L.T("editor.characters", editor.Text.Length);
+                int index = data.Notes.IndexOf(note);
+                if (index >= 0 && data.SelectedNote != index) { data.SelectedNote = index; Changed(); }
+            };
+            Action<Note> refresh = preferred =>
+            {
+                string query = filter.Text.Trim();
+                var items = data.Notes.Where(n => query.Length == 0 ||
+                    (n.Title ?? "").IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
+                    (n.Text ?? "").IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0)
+                    .OrderByDescending(n => n.Pinned).ToArray();
+                updating = true;
+                noteList.Tag = L.T(query.Length == 0 ? "start.with.a.title.or.note" : "no.matches");
+                noteList.ItemsSource = items;
+                noteList.SelectedItem = items.Contains(preferred) ? preferred : items.FirstOrDefault();
+                if (noteList.SelectedItem != null) noteList.ScrollIntoView(noteList.SelectedItem);
+                updating = false;
+                load();
+            };
+            noteList.SelectionChanged += (s,e) => { if (!updating) load(); };
+            filter.TextChanged += (s,e) => { if (!updating) refresh(current ?? data.Notes.ElementAtOrDefault(data.SelectedNote)); };
+            filter.KeyDown += (s,e) =>
+            {
+                if (e.Key == Key.Escape && filter.Text.Length > 0) { filter.Clear(); e.Handled = true; }
+                else if (e.Key == Key.Enter && current != null) { editor.Focus(); e.Handled = true; }
+                else if (e.Key == Key.Down && current != null) { noteList.Focus(); e.Handled = true; }
+            };
+            toggle.Click += (s,e) =>
+            {
+                if (current == null) return;
+                current.Pinned = !current.Pinned;
+                refresh(current);
+                Changed();
+            };
+            TextChangedEventHandler edit = (s,e) =>
+            {
+                if (updating) return;
+                if (current == null)
+                {
+                    current = new Note();
+                    data.Notes.Insert(0, current);
+                    refresh(current);
+                }
+                current.Title = title.Text;
+                current.Text = editor.Text;
+                stats.Text = L.T("editor.characters", editor.Text.Length);
                 Changed();
             };
             title.TextChanged += edit;
             editor.TextChanged += edit;
-            noteList.SelectedIndex = data.Notes.Count == 0 ? -1 : Math.Max(0, Math.Min(data.SelectedNote, data.Notes.Count - 1));
-            if (noteList.SelectedItem != null) noteList.ScrollIntoView(noteList.SelectedItem);
-            load();
-            return Ui.Stack(noteList,
-                Ui.Row(Ui.Button(L.T("new.note"), () =>
-                {
-                    data.Notes.Insert(0, new Note { Title = L.T("new.note"), Text = "" });
-                    noteList.ItemsSource = data.Notes.ToArray();
-                    noteList.SelectedIndex = 0;
-                    title.Focus(); title.SelectAll(); Changed();
-                }, true), Ui.ForSelection(noteList, Ui.Button(L.T("delete"), () =>
-                {
-                    var note = noteList.SelectedItem as Note;
-                    if (note == null || !Confirm(L.T("confirm.delete.note", note))) return;
-                    data.Notes.Remove(note); Changed();
-                    noteList.ItemsSource = data.Notes.ToArray();
-                    noteList.SelectedIndex = data.Notes.Count == 0 ? -1 : 0;
-                }))),
-                Ui.Card(Ui.Stack(title, editor), 9));
+            refresh(data.Notes.ElementAtOrDefault(data.SelectedNote));
+            Action create = () =>
+            {
+                var note = new Note { Title = L.T("new.note"), Text = "" };
+                data.Notes.Insert(0, note);
+                updating = true; filter.Clear(); updating = false;
+                refresh(note);
+                title.Focus(); title.SelectAll(); Changed();
+            };
+            var add = Ui.Primary(L.T("new.note"), create);
+            add.ToolTip = L.T("new.note") + "   Ctrl+N";
+            var delete = Ui.ForSelection(noteList, Ui.Button(L.T("delete"), () =>
+            {
+                if (current == null || !settings.SkipConfirmations && !Confirm(L.T("confirm.delete.note", current))) return;
+                data.Notes.Remove(current);
+                data.SelectedNote = 0;
+                refresh(null);
+                Changed();
+            }));
+            workKeys = e =>
+            {
+                if (Keyboard.Modifiers != ModifierKeys.Control) return;
+                if (e.Key == Key.F) { filter.Focus(); filter.SelectAll(); e.Handled = true; }
+                if (e.Key == Key.N) { create(); e.Handled = true; }
+            };
+            add.Margin=new Thickness(0,0,0,8);
+            delete.Margin=new Thickness(0,0,8,8);
+            toggle.Margin=new Thickness(0,0,7,8);
+            var tools=new DockPanel();
+            foreach (var b in new[] { add, delete, toggle })
+            {
+                DockPanel.SetDock(b, Dock.Right);
+                tools.Children.Add(b);
+            }
+            var heading=Ui.Caption("notes", L.T("notes"));
+            heading.VerticalAlignment=VerticalAlignment.Center;
+            tools.Children.Add(heading);
+            title.FontSize=17;
+            title.FontWeight=FontWeights.SemiBold;
+            title.Margin=editor.Margin=new Thickness(0);
+            title.MinHeight=40;
+            title.Background=editor.Background=Brushes.Transparent;
+            title.Style=editor.Style=(Style)Application.Current.FindResource("NoteField");
+            var line=new Border { Height=1, Background=Ui.Brush("Edge"), Margin=new Thickness(9,2,9,3) };
+            return Ui.Stack(tools,filter,noteList,Ui.Card(Ui.Stack(title,line,editor,stats),6));
         }
 
         internal static string ReadEditorFile(string path){
@@ -292,47 +402,214 @@ namespace Naro
             if(value.IndexOf('\0')!=-1)throw new IOException(L.T("choose.a.text.file"));
             return value;
         }
+        internal static int CountWords(string text)
+        {
+            int words = 0;
+            bool inside = false;
+            foreach (char c in text)
+            {
+                if (char.IsLetterOrDigit(c)) { if (!inside) words++; inside = true; }
+                else if (c != '-' && c != '\'' && c != '’') inside = false;
+            }
+            return words;
+        }
+
+        private static Geometry MatchBounds(TextBox editor)
+        {
+            if (editor.SelectionLength == 0 || editor.LineCount <= 0) return null;
+            int start = editor.SelectionStart, end = start + editor.SelectionLength;
+            int first = editor.GetLineIndexFromCharacterIndex(start);
+            int last = editor.GetLineIndexFromCharacterIndex(end - 1);
+            int visibleEnd = editor.GetLastVisibleLineIndex();
+            if (visibleEnd >= 0) last = Math.Min(last, visibleEnd);
+            first = Math.Max(first, editor.GetFirstVisibleLineIndex());
+            if (first < 0 || first > last) return null;
+            var geometry = new GeometryGroup();
+            for (int line = first; line <= last; line++)
+            {
+                int begin = editor.GetCharacterIndexFromLineIndex(line);
+                int left = Math.Max(start, begin), right = Math.Min(end, begin + editor.GetLineLength(line));
+                if (right <= left) continue;
+                var a = editor.GetRectFromCharacterIndex(left, false);
+                var b = editor.GetRectFromCharacterIndex(right - 1, true);
+                if (a.IsEmpty || b.IsEmpty) continue;
+                var rect = new Rect(a.TopLeft, b.BottomRight);
+                rect.Inflate(1, 0);
+                geometry.Children.Add(new RectangleGeometry(rect, 3, 3));
+            }
+            geometry.Freeze();
+            return geometry;
+        }
+
         private UIElement EditorPage()
         {
-            var editor = Ui.Editor(data.Draft, L.T("draft"), 310);
+            var editor = Ui.Editor(data.Draft, L.T("draft"), 342);
+            editor.Background=Ui.Brush("Card");
+            editor.Padding=new Thickness(13,10,13,10);
+            editor.Margin=new Thickness(0);
+            editor.IsInactiveSelectionHighlightEnabled = true;
+            var marker = new System.Windows.Shapes.Path { IsHitTestVisible = false, Fill = Ui.Brush("AccentInk"),
+                Opacity = .38, Stretch = Stretch.None };
+            var document = new Grid { Margin = new Thickness(0,4,0,9), ClipToBounds = true, Children = {editor, marker} };
             ConfigureEditor(editor);
             editor.MaxLength = 500000;
             var count = Ui.Hint("");
-            Action update = () => count.Text = L.T("editor.characters", editor.Text.Length);
-            editor.TextChanged += (s, e) => { data.Draft = editor.Text; update(); Changed(); };
+            var selected = Ui.Hint("");
+            var find = Ui.Entry("", L.T("editor.find"));
+            find.Tag = L.T("editor.find");
+            find.Margin = new Thickness(0);
+            var position = Single("", 11, "Muted");
+            position.Margin = new Thickness(8,0,6,0);
+            position.VerticalAlignment = VerticalAlignment.Center;
+            var hits = new List<int>();
+            int index = -1;
+            var bar = new DockPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0,0,0,4) };
+            Action highlight = () =>
+            {
+                marker.Data = bar.Visibility == Visibility.Visible && !editor.IsKeyboardFocused && index >= 0 &&
+                    editor.SelectionStart == hits[index] && editor.SelectionLength == find.Text.Length ? MatchBounds(editor) : null;
+            };
+            editor.IsKeyboardFocusedChanged += (s,e) => highlight();
+            editor.Loaded += (s,e) => highlight();
+            editor.SizeChanged += (s,e) => highlight();
+            editor.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((s,e) => highlight()));
+            Action show = () =>
+            {
+                position.Text = find.Text.Length == 0 ? "" : index < 0 ? L.T("no.matches") :
+                    L.T("editor.matches", index + 1, hits.Count);
+                if (index < 0) { marker.Data = null; return; }
+                editor.Select(hits[index], find.Text.Length);
+                int line = editor.GetLineIndexFromCharacterIndex(hits[index]);
+                if (line >= 0) editor.ScrollToLine(line);
+                editor.Dispatcher.BeginInvoke(highlight, System.Windows.Threading.DispatcherPriority.Loaded);
+            };
+            Action<int> step = direction =>
+            {
+                if (hits.Count == 0) return;
+                index = index < 0 && direction < 0 ? hits.Count - 1 : (index + direction + hits.Count) % hits.Count;
+                show();
+            };
+            var back = ToolIcon("chevron", L.T("editor.prev") + "   Shift+F3", () => step(-1), true);
+            var next = ToolIcon("chevron", L.T("editor.next") + "   F3", () => step(1));
+            Action rebuild = () =>
+            {
+                hits.Clear();
+                string term = find.Text, text = editor.Text;
+                if (term.Length > 0)
+                    for (int i = 0; (i = text.IndexOf(term, i, StringComparison.OrdinalIgnoreCase)) >= 0; i += term.Length)
+                        hits.Add(i);
+                index = -1;
+                back.IsEnabled = next.IsEnabled = hits.Count > 0;
+            };
+            find.TextChanged += (s,e) =>
+            {
+                rebuild();
+                if (hits.Count > 0) index = 0;
+                else editor.Select(editor.SelectionStart, 0);
+                show();
+            };
+            Action close = () =>
+            {
+                marker.Data = null;
+                bar.Visibility = Visibility.Collapsed;
+                editor.Height = 342;
+                editor.Focus();
+            };
+            var controls = new StackPanel { Orientation = Orientation.Horizontal,
+                Children = {position, back, next, ToolIcon("close", L.T("close.search"), close)} };
+            DockPanel.SetDock(controls, Dock.Right);
+            bar.Children.Add(controls);
+            bar.Children.Add(find);
+            Action search = () =>
+            {
+                if (!editor.IsKeyboardFocused) editor.Focus();
+                if (!bar.IsVisible) AnimateArrival(bar, 0, -4);
+                bar.Visibility = Visibility.Visible;
+                editor.Height = 306;
+                if (editor.SelectionLength > 0 && editor.SelectionLength <= 180 && !editor.SelectedText.Contains("\n"))
+                    find.Text = editor.SelectedText;
+                else { rebuild(); if (hits.Count > 0) index = 0; show(); }
+                bar.UpdateLayout();
+                find.Focus(); find.SelectAll();
+            };
+            Action update = () => count.Text = L.T("editor.stats", CountWords(editor.Text), editor.Text.Length);
+            editor.SelectionChanged += (s,e) => selected.Text = editor.SelectionLength == 0 ? "" : L.T("editor.selected", editor.SelectionLength);
+            editor.TextChanged += (s,e) =>
+            {
+                data.Draft = editor.Text;
+                update();
+                if (bar.IsVisible) { rebuild(); marker.Data = null; position.Text = hits.Count.ToString(); }
+                Changed();
+            };
             update();
-            return Ui.Stack(
-                Ui.Row(Ui.Button(L.T("open.txt"), () =>
+            Action open = () =>
+            {
+                var dialog = new OpenFileDialog { Filter = L.T("text.files.txt.md.csv.log") };
+                if (Choose(dialog))
+                    Safe(L.T("editor"), () =>
+                    {
+                        if (new FileInfo(dialog.FileName).Length > 4 * 1024 * 1024) throw new IOException(L.T("open.a.text.file.up.to"));
+                        string text = ReadEditorFile(dialog.FileName);
+                        if (text.Length > editor.MaxLength) throw new IOException(L.T("the.editor.supports.up.to.500"));
+                        editor.SelectAll();
+                        editor.SelectedText = text;
+                        editor.Select(0, 0);
+                        editor.ScrollToHome();
+                        SetStatus(L.T("editor.opened", Path.GetFileName(dialog.FileName)));
+                    });
+            };
+            Action export = () =>
+            {
+                var dialog = new SaveFileDialog { Filter = L.T("utf.8.text.txt"), FileName = "naro.txt" };
+                if (Choose(dialog)) Safe(L.T("editor"), () => File.WriteAllText(dialog.FileName, editor.Text, new System.Text.UTF8Encoding(false)));
+            };
+            workKeys = e =>
+            {
+                var mods = Keyboard.Modifiers;
+                if (mods == ModifierKeys.Control && e.Key == Key.F) search();
+                else if (mods == ModifierKeys.Control && e.Key == Key.S) export();
+                else if (mods == ModifierKeys.Control && e.Key == Key.O) open();
+                else if (e.Key == Key.Escape && bar.IsVisible) close();
+                else if ((e.Key == Key.F3 || (e.Key == Key.Enter && find.IsKeyboardFocused)) &&
+                    (mods == ModifierKeys.None || mods == ModifierKeys.Shift))
                 {
-                    var dialog = new OpenFileDialog { Filter = L.T("text.files.txt.md.csv.log") };
-                    if (Choose(dialog))
-                        Safe(L.T("editor"), () =>
-                        {
-                            if (new FileInfo(dialog.FileName).Length > 4 * 1024 * 1024) throw new IOException(L.T("open.a.text.file.up.to"));
-                            string text = ReadEditorFile(dialog.FileName);
-                            if (text.Length > editor.MaxLength) throw new IOException(L.T("the.editor.supports.up.to.500"));
-                            editor.SelectAll();
-                            editor.SelectedText = text;
-                            editor.Select(0, 0);
-                            editor.ScrollToHome();
-                            SetStatus(L.T("editor.opened", Path.GetFileName(dialog.FileName)));
-                        });
-                }), Ui.Button(L.T("save.txt"), () =>
-                {
-                    var dialog = new SaveFileDialog { Filter = L.T("utf.8.text.txt"), FileName = "naro.txt" };
-                    if (Choose(dialog)) Safe(L.T("editor"), () => File.WriteAllText(dialog.FileName, editor.Text, new System.Text.UTF8Encoding(false)));
-                }, true), Ui.Button(L.T("copy"), async () => await CopyText(editor.SelectedText.Length > 0 ? editor.SelectedText : editor.Text))),
-                editor, count);
+                    if (!bar.IsVisible) search();
+                    else step(mods == ModifierKeys.Shift ? -1 : 1);
+                }
+                else return;
+                e.Handled = true;
+            };
+            var findButton = ToolIcon("search", L.T("editor.find") + "   Ctrl+F", search);
+            DockPanel.SetDock(findButton, Dock.Right);
+            DockPanel.SetDock(selected, Dock.Right);
+            var openButton = Ui.Button(L.T("open.txt"), open);
+            openButton.ToolTip = L.T("open.txt") + "   Ctrl+O";
+            var saveButton = Ui.Primary(L.T("save.txt"), export);
+            saveButton.ToolTip = L.T("save.txt") + "   Ctrl+S";
+            var copy = Ui.Button(L.T("copy"), async () => await CopyText(editor.SelectionLength > 0 ? editor.SelectedText : editor.Text));
+            return Ui.Stack(new DockPanel { Children = {findButton, Ui.Row(openButton, saveButton, copy)} },
+                bar, document, new DockPanel { Children = {selected, count} });
         }
 
         private UIElement ClipboardPage()
         {
             var filter = searchEntry = Ui.Entry(clipFilter, L.T("search.clipboard.history"));
+            workKeys = e =>
+            {
+                if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.F)
+                { filter.Focus(); filter.SelectAll(); e.Handled = true; }
+                else if (e.Key == Key.Escape && filter.IsKeyboardFocused && filter.Text.Length > 0)
+                { filter.Clear(); e.Handled = true; }
+            };
             filter.Tag = L.T("find.an.entry");
             filter.TextChanged += (s, e) => { clipFilter = filter.Text; RefreshClips(recents.SelectedItem as Clip); };
             clipState = Ui.Hint("");
             clipState.Margin=new Thickness(5,16,5,21);
             recents = Ui.List(new Clip[0], L.T("clipboard.history"), 136);
+            var more=Ui.Button(L.T("files.more"),ClipActions);
+            var translate=Ui.Button(L.T("win.translate"),()=>TranslationWindow(((Clip)recents.SelectedItem).Text));
+            translate.Visibility=Visibility.Collapsed;
+            var makeQr=Ui.Button(L.T("qr.make"),()=>QrWindow(((Clip)recents.SelectedItem).Text));
             var preview = Ui.Editor("", L.T("clipboard.preview"), 95);
             preview.IsReadOnly = true;
             preview.Visibility = Visibility.Collapsed;
@@ -340,6 +617,8 @@ namespace Naro
             recents.SelectionChanged += (s, e) =>
             {
                 var item = recents == null ? null : recents.SelectedItem as Clip;
+                translate.Visibility=makeQr.Visibility=item!=null && item.Text!=null?Visibility.Visible:Visibility.Collapsed;
+                more.Visibility=item!=null && (item.Files!=null || item.Kind=="image") ? Visibility.Visible : Visibility.Collapsed;
                 image.Visibility = Visibility.Collapsed;
                 image.Source = null;
                 preview.Visibility = item == null ? Visibility.Collapsed : Visibility.Visible;
@@ -370,14 +649,15 @@ namespace Naro
             filter.KeyDown += (s, e) => { if (e.Key == Key.Enter) { copy(); e.Handled = true; } };
             recents.KeyDown += (s, e) => { if (e.Key == Key.Enter) { copy(); e.Handled = true; } };
             return Ui.Stack(
-                Ui.Card(Ui.Stack(Ui.Caption("\uE8C8",L.T("clipboard.history")),filter,clipState,recents,preview,image,
+                Ui.Card(Ui.Stack(Ui.Caption("clipboard",L.T("clipboard.history")),filter,clipState,recents,preview,image,
                     Ui.Hint(settings.Clipboard ? L.T("enter.to.copy") : L.T("clipboard.history.is.paused.in.settings")))),
                 Ui.Row(Ui.ForSelection(recents, Ui.Button(L.T("copy"), copy, true)),
+                    more,makeQr,translate,
                     Ui.ForSelection(recents, Ui.Button(L.T("pin.or.unpin"), () => ChangeClip("pin"))),
                     Ui.ForSelection(recents, Ui.Button(L.T("delete"), () => ChangeClip("remove"))),
                     Ui.Button(L.T("clear"), () =>
                     {
-                        if (!Confirm(L.T("clear.clipboard.history.including.pinned.entries"))) return;
+                        if (!settings.SkipConfirmations && !Confirm(L.T("clear.clipboard.history.including.pinned.entries"))) return;
                         Safe(L.T("clipboard"), () => { clipboard.Clear(); lastClip = null; RefreshClips(null); });
                     })));
         }
@@ -410,16 +690,9 @@ namespace Naro
             });
         }
 
-        private UIElement ShelfPage(bool compact = false)
-        {
-            var list = shelfList = Ui.List(data.Shelf.ToArray(), L.T("files.on.the.shelf"), compact ? 48 : 226);
-            list.SelectionMode = SelectionMode.Extended;
-            if(!compact)list.MinHeight=145;
-            var drop = Ui.Card(Ui.Stack(Ui.Caption("\uE8B7",L.T("drop.files.or.folders.here")),
-                Ui.Hint(L.T("the.shelf.holds.a.separate.copy"))));
-            Action<string[]> add = async paths =>
+        private async void AddFilesToShelf(string[] paths)
             {
-                if (shelfBusy) return;
+                if (shelfBusy) { Tell(L.T("file.shelf"), L.T("files.busy"), true); return; }
                 shelfBusy = true;
                 SetStatus(L.T("copying.to.the.shelf"));
                 int saved = 0;
@@ -439,11 +712,19 @@ namespace Naro
                     if (saved > 0) { Changed(); SaveWorkspace(); SetStatus(L.T("shelf.added", saved)); }
                 }
                 finally { shelfBusy = false; }
-            };
+            }
+
+        private UIElement ShelfPage(bool compact = false)
+        {
+            var list = shelfList = Ui.List(data.Shelf.ToArray(), L.T("files.on.the.shelf"), compact ? 48 : 226);
+            list.SelectionMode = SelectionMode.Extended;
+            if(!compact)list.MinHeight=145;
+            var header=new DockPanel();
+            var drop = Ui.Card(Ui.Stack(header,Ui.Hint(L.T("the.shelf.holds.a.separate.copy"))));
             dropOnShelf=payload=>{
                 if(shelfDragging || shelfBusy || payload==null)return;
                 var paths=payload.GetData(DataFormats.FileDrop) as string[];
-                if(paths!=null && paths.Length>0)add(paths);
+                if(paths!=null && paths.Length>0)AddFilesToShelf(paths);
             };
             foreach (UIElement target in new UIElement[] { list, drop })
             {
@@ -464,13 +745,29 @@ namespace Naro
                 };
             }
             Point start = new Point();
-            list.PreviewMouseLeftButtonDown += (s, e) => start = e.GetPosition(list);
+            ListBoxItem pressed=null;
+            bool deferSelection=false;
+            list.PreviewMouseLeftButtonDown += (s, e) => {
+                pressed=ItemsControl.ContainerFromElement(list,e.OriginalSource as DependencyObject) as ListBoxItem;
+                start=e.GetPosition(list);
+                deferSelection=KeepShelfSelection(list,pressed,Keyboard.Modifiers);
+                if(deferSelection){list.Focus();e.Handled=true;}
+            };
+            list.PreviewMouseLeftButtonUp += (s,e)=>{
+                if(pressed!=null && deferSelection && pressed.IsMouseOver){
+                    var clicked=pressed.DataContext;
+                    list.UnselectAll();
+                    list.SelectedItem=clicked;
+                    e.Handled=true;
+                }
+                pressed=null;
+            };
             list.PreviewMouseMove += (s, e) =>
             {
-                if (e.LeftButton != MouseButtonState.Pressed || shelfBusy || shelfDragging ||
-                    (Keyboard.Modifiers & ModifierKeys.Shift) != 0 || (e.GetPosition(list) - start).Length < 6) return;
+                if (pressed==null || !pressed.IsSelected || e.LeftButton != MouseButtonState.Pressed || shelfBusy || shelfDragging || (e.GetPosition(list) - start).Length < 6) return;
                 var items = list.SelectedItems.Cast<ShelfItem>().ToArray();
                 if (items.Length == 0) return;
+                pressed=null;
                 Safe(L.T("file.shelf"), () =>
                 {
                     shelfDragging = true;
@@ -478,7 +775,7 @@ namespace Naro
                     dialogDepth++;
                     try
                     {
-                        var payload = new DataObject(DataFormats.FileDrop, items.Select(shelf.PathOf).ToArray());
+                        var payload = ShelfPayload(items);
                         if (DragDrop.DoDragDrop(list, payload, DragDropEffects.Copy) == DragDropEffects.Copy && settings.RemoveAfterDrag)
                             RemoveFromShelf(items, list);
                     }
@@ -491,29 +788,95 @@ namespace Naro
                 var items = list.SelectedItems.Cast<ShelfItem>().ToArray();
                 Safe(L.T("file.shelf"), () => RemoveFromShelf(items, list));
             };
-            list.PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Delete){e.Handled=true;remove();}};
+            Func<string[]> selection=()=>list.SelectedItems.Cast<ShelfItem>().Select(shelf.PathOf).ToArray();
+            Action more=()=>Safe(L.T("file.shelf"),()=>FileMenu(list,selection()));
+            Action send=()=>Safe(L.T("file.shelf"),()=>FileMenu(list,selection(),null,true));
+            var arrow=Ui.ForSelection(list,Small("\uE724",L.T("files.send"),send));
+            arrow.Content=Ui.Text("↗",18,"AccentInk",true);
+            Action showPreview=()=>{
+                if(list.SelectedItems.Count==0)ChoosePreview();
+                else if(list.SelectedItems.Count==1)PreviewFile(selection().Single());
+            };
+            var preview=Ui.Button(L.T("files.preview"),showPreview);
+            preview.MinHeight=26;preview.Padding=new Thickness(10,2,10,2);
+            preview.ToolTip=L.T("files.space");
+            preview.IsEnabled=list.SelectedItems.Count<=1;
+            list.SelectionChanged+=(sender,args)=>preview.IsEnabled=list.SelectedItems.Count<=1;
+            var extra=Ui.ForSelection(list,Small("\uE712",L.T("files.more"),more));
+            list.PreviewMouseRightButtonDown+=(s,e)=>{
+                var row=ItemsControl.ContainerFromElement(list,e.OriginalSource as DependencyObject) as ListBoxItem;
+                if(row==null)return;
+                if(!row.IsSelected)list.SelectedItem=row.DataContext;
+                e.Handled=true;
+            };
+            list.MouseRightButtonUp+=(s,e)=>{e.Handled=true;more();};
+            list.PreviewKeyDown+=(s,e)=>{
+                if(e.Key==Key.C && Keyboard.Modifiers==ModifierKeys.Control && list.SelectedItems.Count>0){
+                    e.Handled=true;
+                    var files=new System.Collections.Specialized.StringCollection();
+                    files.AddRange(selection());
+                    Safe(L.T("file.shelf"),()=>Clipboard.SetFileDropList(files));
+                }
+                if(e.Key==Key.Delete){e.Handled=true;remove();}
+                if(e.Key==Key.Apps || (e.Key==Key.F10 && Keyboard.Modifiers==ModifierKeys.Shift)){e.Handled=true;more();}
+                if(e.Key==Key.Enter && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;send();}
+                if(e.Key==Key.Space && Keyboard.Modifiers==ModifierKeys.None && list.SelectedItems.Count==1){
+                    e.Handled=true;Safe(L.T("files.preview"),()=>PreviewFile(selection()[0]));
+                }
+            };
             if(compact){
                 list.Tag=L.T("drop.files.here");
                 var bar=new DockPanel();
                 var open=Small("\uE72A",L.T("file.shelf"),()=>Navigate("work","shelf"));
+                open.Content=Surface.Glyph("chevron","Muted",15);
                 DockPanel.SetDock(open,Dock.Right); bar.Children.Add(open);
                 var trash=Ui.ForSelection(list,Small("\uE74D",L.T("remove.from.shelf"),remove));
-                trash.Opacity=.4;
-                list.SelectionChanged+=(s,e)=>trash.Opacity=trash.IsEnabled?1:.4;
+                trash.Visibility=Visibility.Hidden;
+                list.SelectionChanged+=(s,e)=>trash.Visibility=trash.IsEnabled?Visibility.Visible:Visibility.Hidden;
                 DockPanel.SetDock(trash,Dock.Right);bar.Children.Add(trash);
-                bar.Children.Add(Ui.Text(L.T("file.shelf"),13,"Ink",true));
-                return Ui.Stack(bar,list);
+                foreach(var action in new[]{extra,arrow,preview}){
+                    DockPanel.SetDock(action,Dock.Right);bar.Children.Add(action);
+                    action.Visibility=action.IsEnabled?Visibility.Visible:Visibility.Collapsed;
+                    list.SelectionChanged+=(sender,args)=>action.Visibility=action.IsEnabled?Visibility.Visible:Visibility.Collapsed;
+                }
+                var title=Single(L.T("file.shelf"),14,"Ink");
+                title.VerticalAlignment=VerticalAlignment.Center;
+                var icon=Surface.Glyph("folder","KeyInk",19);
+                icon.Margin=new Thickness(6,0,8,0);
+                bar.Children.Add(icon);
+                bar.Children.Add(title);
+                bar.Margin=new Thickness(0,0,0,5);
+                DockPanel.SetDock(bar,Dock.Top);
+                list.Margin=new Thickness(0,0,0,3);
+                list.SetResourceReference(FrameworkElement.StyleProperty,"ShelfDrop");
+                return new DockPanel { Children={bar,list} };
             }
+            DockPanel.SetDock(preview,Dock.Right);
+            preview.VerticalAlignment=VerticalAlignment.Center;
+            preview.Margin=new Thickness(10,0,2,6);
+            header.Children.Add(preview);
+            header.Children.Add(Ui.Caption("folder",L.T("drop.files.or.folders.here")));
             return Ui.Stack(drop, list,
-                Ui.Row(Ui.Button(L.T("add.files"), () =>
+                Ui.Row(Ui.Primary(L.T("add.files"), () =>
                 {
                     var dialog = new OpenFileDialog { Multiselect = true };
-                    if (Choose(dialog)) add(dialog.FileNames);
-                }, true), Ui.ForSelection(list, Ui.Button(L.T("open.2"), () =>
+                    if (Choose(dialog)) AddFilesToShelf(dialog.FileNames);
+                }), Ui.ForSelection(list, Ui.Button(L.T("open.2"), () =>
                 {
                     var item = list.SelectedItem as ShelfItem;
                     if (item != null) Safe(L.T("file.shelf"), () => OpenPath(shelf.PathOf(item)));
-                })), Ui.ForSelection(list, Ui.Button(L.T("remove.from.shelf"),remove))));
+                })), arrow, Ui.ForSelection(list,Ui.Button(L.T("files.more"),more)),
+                Ui.ForSelection(list, Ui.Button(L.T("remove.from.shelf"),remove))));
+        }
+
+        private static bool KeepShelfSelection(ListBox list,ListBoxItem row,ModifierKeys modifiers)
+        {
+            return row!=null && row.IsSelected && list.SelectedItems.Count>1 && modifiers==ModifierKeys.None;
+        }
+
+        private DataObject ShelfPayload(ShelfItem[] items)
+        {
+            return new DataObject(DataFormats.FileDrop,items.Select(shelf.PathOf).ToArray());
         }
 
         private bool shelfDragging,yieldToShell;
@@ -553,9 +916,10 @@ namespace Naro
 
         private UIElement TimePage()
         {
-            timerLabel = Ui.Text("", 25, "Accent", true);
-            stopwatchLabel = Ui.Text("", 25, "Mint", true);
-            timerLabel.FontFamily=stopwatchLabel.FontFamily=(FontFamily)Application.Current.FindResource("DigitFont");
+            timerLabel = Ui.Text("", 25, "AccentInk", true);
+            stopwatchLabel = Ui.Text("", 25, "KeyInk", true);
+            timerLabel.FontSize=stopwatchLabel.FontSize=27;
+            timerLabel.Margin=stopwatchLabel.Margin=new Thickness(0,-6,0,1);
             var duration = timerEntry = Ui.Entry(timerInput ?? settings.TimerMinutes.ToString("00") + ":00", L.T("timer.duration"), 82);
             duration.TextChanged += (s, e) => timerInput = duration.Text;
             var lapList = Ui.List(laps, L.T("stopwatch.laps"), 67);
@@ -581,11 +945,14 @@ namespace Naro
             note.Tag = L.T("what.should.naro.remind.you.about");
             var reminders = Ui.List(data.Reminders.OrderBy(item => item.DueUtc), L.T("scheduled.reminders"), 95);
             reminderList = reminders;
-            var timerCard = Ui.Card(Ui.Stack(Ui.Caption("\uE823",L.T("timer")), timerLabel,
+            var extend = Ui.Button(L.T("timer.minute"), ExtendTimer);
+            extend.ToolTip = L.T("timer.extend");
+            var timerCard = Ui.Card(Ui.Stack(Ui.Caption("time",L.T("timer")), timerLabel,
                 DurationPicker(duration),
                 TightRow(timerAction = Ui.Button(L.T("start"), () => ToggleTimer(duration.Text), true),
+                    extend,
                     Ui.Button(L.T("reset"), () => { data.TimerDueUtc = data.TimerRemainingTicks = 0; Changed(); RefreshLabels(); }))));
-            var stopwatchCard = Ui.Card(Ui.Stack(Ui.Caption("\uE916",L.T("stopwatch")), stopwatchLabel,
+            var stopwatchCard = Ui.Card(Ui.Stack(Ui.Caption("watch",L.T("stopwatch")), stopwatchLabel,
                 TightRow(watchAction = Ui.Button(L.T("start"), () => { if (stopwatch.IsRunning) stopwatch.Stop(); else stopwatch.Start(); RefreshLabels(); }, true),
                     Ui.Button(L.T("lap"), () =>
                     {
@@ -595,11 +962,9 @@ namespace Naro
                     }),
                     Ui.Button(L.T("reset"), () => { stopwatch.Reset(); laps.Clear(); lapList.ItemsSource = laps.ToArray(); RefreshLabels(); })),
                 lapList));
-            stopwatchCard.Margin = new Thickness(6, 0, 0, 9);
-            return Ui.Stack(Ui.Tiles(2, timerCard, stopwatchCard),
-                Ui.Card(Ui.Stack(Ui.Caption("\uEA8F",L.T("new.reminder")), DatePickerRow(time), Ui.Row(
+            var reminderCard = Ui.Card(Ui.Stack(Ui.Caption("bell",L.T("new.reminder")), Ui.Row(DatePickerRow(time), TightRow(
                         Ui.Button(L.T("15.min"), () => time.Text = after(15)), Ui.Button(L.T("1.hr"), () => time.Text = after(60)),
-                        Ui.Button(L.T("tomorrow"), () => time.Text = after(1440))),
+                        Ui.Button(L.T("tomorrow"), () => time.Text = after(1440)))),
                     Ui.Row(repeatLabel,count,units),
                     note,
                     Ui.Row(Ui.Button(L.T("add"), () =>
@@ -623,7 +988,31 @@ namespace Naro
                         if (item == null) return;
                         data.Reminders.Remove(item); Changed();
                         reminders.ItemsSource = data.Reminders.OrderBy(value => value.DueUtc).ToArray();
-                    }))), reminders)));
+                    }))), reminders));
+            reminders.Margin=new Thickness(0);
+            reminderCard.Margin=new Thickness(0);
+            if(settings.Width<540)
+            {
+                timerCard.Padding=stopwatchCard.Padding=new Thickness(10,8,10,4);
+                reminderCard.Padding=new Thickness(10,8,10,5);
+            }
+            return Ui.Stack(Ui.Tiles(2,timerCard,stopwatchCard),reminderCard);
+        }
+
+        private void ExtendTimer()
+        {
+            long now = DateTime.UtcNow.Ticks;
+            if (data.TimerDueUtc != 0 && data.TimerDueUtc <= now) { Tick(); return; }
+            TimeSpan input;
+            long left = data.TimerDueUtc > 0 ? data.TimerDueUtc - now : data.TimerRemainingTicks;
+            if (left == 0 && timerEntry == null) return;
+            if (left == 0 && ReadDuration(timerEntry.Text, out input)) left = input.Ticks;
+            long extended = Math.Min(TimeSpan.TicksPerDay, left + TimeSpan.TicksPerMinute);
+            if (data.TimerDueUtc > 0) data.TimerDueUtc = now + extended;
+            else if (data.TimerRemainingTicks > 0) data.TimerRemainingTicks = extended;
+            else timerEntry.Text = (extended / TimeSpan.TicksPerMinute) + ":" + TimeSpan.FromTicks(extended).Seconds.ToString("00");
+            Changed();
+            RefreshLabels();
         }
 
         private void ToggleTimer(string value)
@@ -671,20 +1060,20 @@ namespace Naro
                 return Ui.Stack(sub,  activityList,
                     Ui.Row(Ui.Button(L.T("clear.log"), () =>
                     {
-                        if (!Confirm(L.T("clear.the.event.log"))) return;
+                        if (!settings.SkipConfirmations && !Confirm(L.T("clear.the.event.log"))) return;
                         data.Activity.Clear(); Changed(); activityList.ItemsSource = data.Activity.ToArray();
                     })));
             }
             if (systemPage == "internet")
             {
-                pingLabel = Ui.Text("", 16, "Accent", true);
+                pingLabel = Ui.Text("", 16, "AccentInk", true);
                 pingLabel.Margin=new Thickness(0,2,0,10);
-                speedLabel = Ui.Text("", 16, "Mint", true);
+                speedLabel = Ui.Text("", 16, "KeyInk", true);
                 speedLabel.Margin=new Thickness(0,2,0,5);
                 return Ui.Stack(sub, 
-                    Ui.Card(Ui.Stack(Ui.Caption("\uE968",L.T("latency") + settings.PingHost), pingLabel,
+                    Ui.Card(Ui.Stack(Ui.Caption("network",L.T("latency") + settings.PingHost), pingLabel,
                         Ui.Row(pingButton=Ui.Button(L.T("check"), async () => await TestNetwork(false), true)))),
-                    Ui.Card(Ui.Stack(Ui.Caption("\uE774",L.T("speed")), speedLabel,
+                    Ui.Card(Ui.Stack(Ui.Caption("speed",L.T("speed")), speedLabel,
                         Ui.Hint(L.T("cloudflare.about.25.mb")),
                         Ui.Row(speedButton=Ui.Button(L.T("start.test"), async () => await TestNetwork(true), true)))));
             }
@@ -692,22 +1081,32 @@ namespace Naro
             vpnLabel.Margin=new Thickness(0,0,0,7);
             bluetoothLabel = Ui.Text("", 12, "Muted");
             bluetoothLabel.Margin=new Thickness(0,0,0,7);
-            layoutLabel = Ui.Text("", 12, "Accent", true);
-            var vpnCard = Ui.Card(Ui.Stack(Ui.Caption("\uE83D",UseHapp() ? "Happ" : "VPN Windows"), vpnLabel,
+            layoutLabel = Ui.Text("", 12, "AccentInk", true);
+            var vpnCard = Ui.Card(Ui.Stack(Ui.Caption("vpn",UseHapp() ? "Happ" : "VPN Windows"), vpnLabel,
                 Ui.Row(vpnSwitch=Ui.Button(L.T("connect.vpn"), async () => {if(vpnFingerprint==null)await RefreshSystem();else await ChangeVpn();}, true),
                     Ui.IconButton("\uE713", L.T("open.vpn"), () => OpenPath(UseHapp() ? "happ://open" : "ms-settings:network-vpn")))));
-            var bluetoothCard = Ui.Card(Ui.Stack(Ui.Caption("\uE702","Bluetooth"), bluetoothLabel,
+            var bluetoothCard = Ui.Card(Ui.Stack(Ui.Caption("bt","Bluetooth"), bluetoothLabel,
                 Ui.Row(radioSwitch=Ui.Button(L.T("turn.bluetooth.on"), async () => {if(bluetooth==BluetoothState.On || bluetooth==BluetoothState.Off)await ChangeBluetooth();else await RefreshSystem();}, true),
                     Ui.IconButton("\uE713", L.T("windows.bluetooth.settings"), () => OpenPath("ms-settings:bluetooth")))));
             bluetoothCard.Margin = new Thickness(6, 0, 0, 9);
             return Ui.Stack(sub,  Ui.Tiles(2, vpnCard, bluetoothCard),DesktopControls(),
-                Ui.Card(Ui.Stack(Ui.Caption("\uE7E8",L.T("power.and.session")),
-                    Ui.Row(Ui.Button(L.T("lock"), () => Power("lock", L.T("lock.this.computer"))),
+                Ui.Card(Ui.Stack(Ui.Caption("power",L.T("power.and.session")),
+                    PowerButtons(Ui.Button(L.T("lock"), () => Power("lock", L.T("lock.this.computer"))),
                         Ui.Button(L.T("sleep"), () => Power("sleep", L.T("put.this.computer.to.sleep"))),
                         Ui.Button(L.T("restart"), () => Power("restart", L.T("restart.this.computer"))),
                         Ui.Button(L.T("shut.down"), () => Power("shutdown", L.T("shut.down.this.computer")))),
                     Ui.Row(Ui.Text(L.T("keyboard.layout.3"), 12, "Muted"), layoutLabel),
                     Ui.Hint(BatteryLabel()))), HardwareCard());
+        }
+
+        private static UIElement PowerButtons(params Button[] buttons)
+        {
+            foreach(var button in buttons)
+            {
+                button.Padding=new Thickness(3,5,3,5);
+                button.Content=new Viewbox { StretchDirection=StretchDirection.DownOnly, Child=Single((string)button.Content,12,"Ink") };
+            }
+            return Ui.Tiles(4,buttons);
         }
 
         private static string BatteryLabel()

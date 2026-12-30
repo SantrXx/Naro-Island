@@ -40,36 +40,70 @@ namespace Naro {
         uint lastPid;
         FrameMeter counter;
         readonly TextBlock[] labels=new TextBlock[5];
+        readonly HudLayout general;
+        HudLayout style;
+        uint profilePid;
+        long nextTick;
+        bool sensorBusy;
+        readonly System.Collections.Generic.Dictionary<string,TextBlock> sensors=new System.Collections.Generic.Dictionary<string,TextBlock>();
+        internal int Mask {get{return style.Mask;}}
+        internal bool Due {get{return clock.ElapsedMilliseconds>=nextTick;}}
         internal HudWindow(Settings s){
             config=s;
             Title=L.T("naro.overlay");
             WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;AllowsTransparency=true;
             Background=Brushes.Transparent;ShowActivated=false;ShowInTaskbar=false;Topmost=true;
             SizeToContent=SizeToContent.WidthAndHeight;IsHitTestVisible=false;
-            var panel=new StackPanel{Orientation=s.HudRow?Orientation.Horizontal:Orientation.Vertical};
-            string[] names={"FPS","ICMP","CPU","GPU","RAM"};
-            for(int i=0;i<5;i++){
-                if((s.HudMask&(1<<i))==0)continue;
-                var label=labels[i]=Ui.Text(names[i],s.HudSize*.78,"Muted",true);
-                label.VerticalAlignment=VerticalAlignment.Center;
-                if(!s.HudRow)label.Width=s.HudSize*4.2;
-                var number=values[i]=Ui.Text("—",s.HudSize,"Ink",true);
-                number.FontFamily=new FontFamily("Consolas, Segoe UI");number.TextAlignment=TextAlignment.Right;
-                number.Width=s.HudSize*(i==1?4.7:4.1);
-                panel.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(6,2,6,2),Children={label,number}});
-            }
-            Content=new Border{Child=panel,Background=Brushes.Black,CornerRadius=new CornerRadius(8),Padding=new Thickness(5,4,5,4)};
+            general=HudLayout.General(s);
+            RenderLayout(general);
             SourceInitialized+=(o,e)=>{
                 var h=new WindowInteropHelper(this).Handle;
                 SetWindowLong(h,-20,GetWindowLong(h,-20)|0x20|0x08000000|0x80);
             };
             Loaded+=(o,e)=>Place();
+            SizeChanged+=(o,e)=>Place();
             Closed+=(o,e)=>{closed=true;if(counter!=null)counter.Dispose();};
+        }
+        void RenderLayout(HudLayout s){
+            style=s;
+            if((s.Mask&1)==0 && counter!=null){counter.Dispose();counter=null;}
+            Array.Clear(values,0,5);Array.Clear(labels,0,5);sensors.Clear();
+            var panel=new StackPanel{Orientation=s.Row?Orientation.Horizontal:Orientation.Vertical};
+            var names=HudLayout.Names;
+            foreach(int i in s.Indices()){
+                var label=labels[i]=Ui.Text(names[i],s.Size*.78,"Muted",true);
+                label.VerticalAlignment=VerticalAlignment.Center;
+                if(!s.Row)label.Width=s.Size*4.2;
+                var number=values[i]=Ui.Text("—",s.Size,"Ink",true);
+                s.Style(number);number.TextAlignment=TextAlignment.Right;
+                number.Width=s.Size*(i==1?4.7:4.1);
+                panel.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(6,2,6,2),Children={label,number}});
+            }
+            if(config.HudSensors!=null)foreach(var pair in config.HudSensors){
+                var item=Ui.Text("—",s.Size,"Ink",true);s.Style(item);sensors[pair.Key]=item;
+                panel.Children.Add(new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(6,2,6,2),
+                    Children={Ui.Text(pair.Value.Split('·')[0].Trim()+"  ",s.Size*.78,"Muted",true),item}});
+            }
+            Content=s.Back(panel);
+            if(IsLoaded){UpdateLayout();Place();}
+        }
+        async void ReadSensors(){
+            if(sensors.Count==0 || sensorBusy)return;
+            sensorBusy=true;
+            try{
+                var ids=sensors.Keys.ToArray();
+                var result=await System.Threading.Tasks.Task.Run(()=>HudSensors.Read(ids));
+                if(!closed)foreach(var item in sensors){string reading;item.Value.Text=result.TryGetValue(item.Key,out reading)?reading:"—";}
+            }catch{foreach(var item in sensors.Values)item.Text="—";}finally{sensorBusy=false;}
         }
         internal void Place(){
             if(!IsInitialized || closed)return;
-            var screen=Platform.GetScreen(config.PanelScreen).Bounds;
-            Platform.SetWindowPos(new WindowInteropHelper(this).Handle,new IntPtr(-1),screen.Left+12,screen.Top+12,0,0,0x11);
+            var screen=Platform.GetScreen(style.Screen??config.PanelScreen).Bounds;
+            var h=new WindowInteropHelper(this).Handle;
+            var rect=Platform.Frame(h);int margin=Math.Min(1000,Math.Max(0,style.Inset));
+            int x=(style.Corner&1)==0?screen.Left+margin:screen.Right-rect.Width-margin;
+            int y=(style.Corner&2)==0?screen.Top+margin:screen.Bottom-rect.Height-margin;
+            Platform.SetWindowPos(h,new IntPtr(-1),Math.Max(screen.Left,Math.Min(x,screen.Right-rect.Width)),Math.Max(screen.Top,Math.Min(y,screen.Bottom-rect.Height)),0,0,0x11);
         }
         internal void RequestMeter(bool elevated){
             if(counter!=null)counter.Dispose();
@@ -96,12 +130,21 @@ namespace Naro {
             int value=-1;
             try{value=await System.Threading.Tasks.Task.Run(()=>PingZone.Read(region,pid));}catch{}
             finally{customReading=false;}
-            if(!closed && customPing && lastPid==pid && Platform.ActivePid()==pid)values[1].Text=value<0?"—":L.T("latency.ms", value);
+            if(!closed && values[1]!=null && customPing && lastPid==pid && Platform.ActivePid()==pid)values[1].Text=value<0?"—":L.T("latency.ms", value);
         }
         internal void Update(double[] metrics){
             if(closed)return;
             long now=clock.ElapsedMilliseconds;
             uint pid=Platform.ActivePid();
+            if(pid!=profilePid && config.AppLayouts!=null && config.AppLayouts.Count!=0){
+                profilePid=pid;
+                System.Drawing.Rectangle bounds;
+                HudLayout choice=HudLayout.Resolve(config,general,Platform.GameWindow(pid,out bounds));
+                if(style!=choice){RenderLayout(choice);nextTick=0;}
+            }
+            if(now<nextTick)return;
+            nextTick=now+Math.Max(1,Math.Min(5,style.Seconds))*1000-60;
+            ReadSensors();
             bool cs=config.CsTelemetry && (values[0]!=null || values[1]!=null) && !Platform.TelemetryArea(pid).IsEmpty;
             var region=System.Drawing.Rectangle.Empty;
             if(values[1]!=null && config.PingZones.Count>0){
@@ -133,9 +176,9 @@ namespace Naro {
             try{
                 using(var ping=new Ping()){
                     var result=await ping.SendPingAsync(config.PingHost,1400);
-                    if(!closed && !inCs && !customPing)values[1].Text=result.Status==IPStatus.Success?L.T("latency.ms", result.RoundtripTime):"—";
+                    if(!closed && values[1]!=null && !inCs && !customPing)values[1].Text=result.Status==IPStatus.Success?L.T("latency.ms", result.RoundtripTime):"—";
                 }
-            }catch(Exception){if(!closed && !inCs && !customPing)values[1].Text="—";}
+            }catch(Exception){if(!closed && values[1]!=null && !inCs && !customPing)values[1].Text="—";}
             finally{pinging=false;}
         }
     }
@@ -174,7 +217,7 @@ namespace Naro {
             csTelemetry=Check(L.T("read.the.cs2.telemetry.overlay"),s.CsTelemetry);
             channels=new[]{L.T("frames.per.second"),L.T("in.game.or.icmp.latency"),L.T("cpu"),L.T("gpu"),L.T("memory")}.Select((x,i)=>Check(x,(s.HudMask&(1<<i))!=0)).ToArray();
             hudSize=new ComboBox{ItemsSource=new[]{12,14,16,18,20,24},SelectedItem=s.HudSize};
-            var section=Section(L.T("overlay"),hudOn,Ui.Hint(L.T("top.left.of.the.panel.s")),hudRow,Field(L.T("text.size"),hudSize));
+            var section=Section(L.T("overlay"),hudOn,LayoutOptions(s),hudRow,Field(L.T("text.size"),hudSize));
             foreach(var check in channels)section.Children.Add(check);
             section.Children.Add(hudGame);
             section.Children.Add(csTelemetry);
@@ -190,10 +233,11 @@ namespace Naro {
             return section;
         }
         void SaveHud(Settings s){
-            s.HudEnabled=hudOn.IsChecked==true;s.HudMask=0;
-            for(int i=0;i<5;i++)if(channels[i].IsChecked==true)s.HudMask|=1<<i;
+            s.HudEnabled=hudOn.IsChecked==true;s.Layout=getGeneralLayout();s.HudMask=s.Layout.Mask;
+            s.AppLayouts=appLayouts;
+            s.HudSensors=sensorChoices.Where(p=>p.Value.IsChecked==true).ToDictionary(p=>p.Key,p=>(string)p.Value.Content);
             if(s.HudEnabled && s.HudMask==0){ShowCategory("overlay");throw new ArgumentException(L.T("select.at.least.one.metric"));}
-            s.PingZones=zones;s.CsTelemetry=csTelemetry.IsChecked==true;s.MeterVersion=2;s.HudGame=hudGame.IsChecked==true;s.HudRow=hudRow.IsChecked==true;s.HudSize=(int)(hudSize.SelectedItem??14);
+            s.PingZones=zones;s.CsTelemetry=csTelemetry.IsChecked==true;s.MeterVersion=2;s.HudGame=hudGame.IsChecked==true;s.HudRow=s.Layout.Row;s.HudSize=s.Layout.Size;
             if(s.HudEnabled && s.HudGame && (s.HudMask&1)!=0 && !File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"PresentMon.exe"))){
                 ShowCategory("overlay");throw new ArgumentException(L.T("add.presentmon.exe.or.turn.off"));
             }

@@ -75,7 +75,7 @@ namespace Naro {
         void PaintHudKey(){
             if(hudKey==null)return;
             hudKey.Background=settings.HudEnabled?Ui.Brush("AccentSurface"):Brushes.Transparent;
-            hudKey.Content=Ui.Icon("\uE9D9",settings.HudEnabled?"Accent":"Muted",16);
+            hudKey.Content=Surface.Glyph("chart",settings.HudEnabled?"AccentInk":"Muted",18);
             hudKey.ToolTip=L.T(NeedsFpsAccess?"fps.enable.access":"overlay.hide");
             AutomationProperties.SetName(hudKey,(string)hudKey.ToolTip);
         }
@@ -89,11 +89,10 @@ namespace Naro {
         }
         Button AudioButton(DataFlow flow){
             var b=Small("",flow==DataFlow.Render?L.T("sound"):L.T("microphone"),()=>Safe(L.T("sound"),()=>{
-                AudioMute(flow,null,true);RefreshOverview();
+                AudioMute(flow,null,true);audioRevision++;RefreshOverview();
             }));
             b.Margin=new Thickness(0,0,3,0);
-            b.PreviewMouseRightButtonUp+=(s,e)=>{e.Handled=true;ChooseAudio(flow);};
-            b.PreviewKeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.Apps){e.Handled=true;ChooseAudio(flow);}};
+            AttachAudioMenu(b, flow);
             return b;
         }
         static void PaintAudio(Button button,DataFlow flow,bool? muted){
@@ -103,18 +102,11 @@ namespace Naro {
             button.ToolTip=label;AutomationProperties.SetName(button,label);
             bool off=muted==true;
             var grid=new Grid{Width=19,Height=19};
-            var icon=Ui.Icon(input?"\uE720":"\uE767",off?"Accent":"Ink",15);
+            var icon=Surface.Glyph(input?"voice":"volume",off?"AccentInk":"Ink",18);
             icon.HorizontalAlignment=HorizontalAlignment.Center;grid.Children.Add(icon);
-            if(off)grid.Children.Add(new System.Windows.Shapes.Line{X1=1,Y1=18,X2=18,Y2=1,Stroke=Ui.Brush("Accent"),StrokeThickness=2});
+            if(off)grid.Children.Add(new System.Windows.Shapes.Line{X1=1,Y1=18,X2=18,Y2=1,Stroke=Ui.Brush("AccentInk"),StrokeThickness=2});
             button.Content=grid;
             button.Background=off?Ui.Brush("AccentSurface"):Brushes.Transparent;
-        }
-        void RefreshAudioKeys(){
-            foreach(var flow in new[]{DataFlow.Render,DataFlow.Capture}){
-                bool? muted=null;
-                try{muted=AudioMute(flow,null,false);}catch(System.Runtime.InteropServices.COMException){}
-                PaintAudio(flow==DataFlow.Render?speakerKey:micKey,flow,muted);
-            }
         }
         internal static int BatteryValue(Forms.BatteryChargeStatus status,float level){
             return (status&Forms.BatteryChargeStatus.NoSystemBattery)!=0 || status==Forms.BatteryChargeStatus.Unknown ||
@@ -138,9 +130,20 @@ namespace Naro {
             var cell=new Border{Width=23,Height=13,BorderBrush=Ui.Brush("Muted"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(3),Padding=new Thickness(2),Child=charge};
             battery=new Border{CornerRadius=new CornerRadius(8),Padding=new Thickness(7,4,7,4),Background=Ui.Brush("Card"),VerticalAlignment=VerticalAlignment.Center,
                 Child=Ui.Row(cell,new Border{Width=2,Height=5,Background=Ui.Brush("Muted"),Margin=new Thickness(1,0,6,0)},percent)};
-            DockPanel.SetDock(battery,Dock.Right);
             PaintBattery(ReadBattery());
-            return new DockPanel{Height=50,Children={battery,clockHome,dateLabel}};
+            clockHome.VerticalAlignment=VerticalAlignment.Center;
+            dateLabel.Margin=new Thickness(2,-3,0,3);
+            battery.Margin=new Thickness(10,0,0,0);
+            var time=Ui.Stack(new StackPanel { Orientation=Orientation.Horizontal, Children={clockHome,battery} },dateLabel);
+            time.HorizontalAlignment=HorizontalAlignment.Left;
+            time.MinWidth=132;
+            time.Margin=new Thickness(14,0,0,0);
+            var row=new DockPanel { VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,-3,6,0) };
+            row.Children.Add(time);
+            if(settings.ShowWeather) row.Children.Add(WeatherCard());
+            return new Border { Background=ClockBackdrop(settings.ClockImage), CornerRadius=new CornerRadius(14),
+                BorderThickness=new Thickness(0),
+                Height=82, Margin=new Thickness(0,0,0,9), Child=row };
         }
     }
 }

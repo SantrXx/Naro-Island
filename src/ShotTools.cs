@@ -14,8 +14,10 @@ namespace Naro {
             shotTools=new StackPanel{Orientation=Orientation.Horizontal,Visibility=Visibility.Collapsed,VerticalAlignment=VerticalAlignment.Center};
             shotTools.Children.Add(Small("\uE8C1",L.T("copy.text.from.screenshot"),()=>ProcessShot("ocr")));
             shotTools.Children.Add(Small("\uED14",L.T("read.qr.code"),()=>ProcessShot("qr")));
-            ((Button)shotTools.Children[1]).Content=Ui.Text("QR",12,"Ink",true);
+            ((Button)shotTools.Children[0]).Content=Surface.Glyph("ocr","Ink",17);
+            ((Button)shotTools.Children[1]).Content=Surface.Glyph("qr","Ink",16);
             shotShelf=Small("\uE710",L.T("add.screenshot.to.the.shelf"),()=>ProcessShot("shelf"));
+            shotShelf.Content=Surface.Glyph("shelf","Ink",17);
             shotTools.Children.Add(shotShelf);
             shotPin = Small("\uE718", L.T("screenshot.pin"), async () =>
             {
@@ -23,6 +25,7 @@ namespace Naro {
                 if (item == null || !item.AreaShot || dismissingNotice || shotBusy) return;
                 await PinScreenshot(item.Image, item.FilePath, item);
             });
+            shotPin.Content=Surface.Glyph("pin","Ink",16);
             shotTools.Children.Add(shotPin);
             DockPanel.SetDock(shotTools,Dock.Right);
             row.Children.Add(shotTools);
@@ -39,12 +42,17 @@ namespace Naro {
             }
         }
         ShelfItem StoreShot(NotchMessage item){
-            if(item.Image==null)return shelf.Add(item.FilePath);
-            string staging=store.FileAt(L.T("screenshot.2")+Guid.NewGuid().ToString("N")+".png");
+            if(File.Exists(item.FilePath) || item.Image==null)return shelf.Add(item.FilePath);
+            string staging=store.FileAt(L.T("screenshot.2")+DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff")+".png");
+            bool created=false;
             try{
-                using(var file=File.Open(staging,FileMode.CreateNew,FileAccess.Write))SaveShotImage(item.Image,file);
+                using(var file=File.Open(staging,FileMode.CreateNew,FileAccess.Write))
+                {
+                    created=true;
+                    SaveShotImage(item.Image,file);
+                }
                 return shelf.Add(staging);
-            }finally{if(File.Exists(staging))File.Delete(staging);}
+            }finally{if(created)File.Delete(staging);}
         }
         private async Task PinScreenshot(BitmapSource image, string path, NotchMessage notice = null)
         {
@@ -57,7 +65,7 @@ namespace Naro {
                     if (ReferenceEquals(captureImage, image) && File.Exists(capturePath)) path = capturePath;
                     else
                     {
-                        path = store.MediaPath(settings, L.T("snapshot"), ".png");
+                        path = store.MediaPath(settings, L.T("snapshot"), ".png",settings.ShotFolder);
                         var target = path;
                         await Task.Run(() =>
                         {
@@ -71,7 +79,11 @@ namespace Naro {
                 if (quitting) return;
                 if (!testMode) await WriteClipboard(() => Clipboard.SetImage(image));
                 if (quitting) return;
-                var pinned = new PinnedShotWindow(image);
+                var pinned = new PinnedShotWindow(image, settings.Animate, async () =>
+                {
+                    if (!testMode && await WriteClipboard(() => Clipboard.SetImage(image)))
+                        SetStatus(L.T("screenshot.copied.to.the.clipboard"));
+                });
                 pinned.Show();
                 if (notice != null && activeNotice == notice) DismissNotice();
             }
@@ -96,6 +108,7 @@ namespace Naro {
                     if(string.IsNullOrWhiteSpace(result))item.Text=qr?L.T("no.qr.code.found"):L.T("no.text.found");
                     else{
                         Result(result,null);
+                        item.Result = new WeakReference<CaptureItem>(captures[0]);
                         Uri link;
                         if(qr && WebLink(result,out link)){OpenPath(link.AbsoluteUri);item.Text=L.T("link.opened");}
                         else item.Text=await WriteClipboard(()=>clipboard.WriteText(result))?L.T("copied.2"):L.T("see.capture");
